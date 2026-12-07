@@ -194,18 +194,27 @@ jobs:
           xcrun simctl bootstatus "$SIM_UDID" -b
           xcrun simctl list devices booted
 
+      - name: Cache Xcode build products for the 26 apps
+        uses: actions/cache@v4
+        with:
+          path: iosworld/iphone/bootstrap/.derived_data
+          key: dd-v1-${{ env.IOSWORLD_SHA }}-${{ runner.arch }}-${{ github.run_id }}
+          restore-keys: |
+            dd-v1-${{ env.IOSWORLD_SHA }}-${{ runner.arch }}-
+
       - name: Bootstrap the 26 SwiftUI apps
-        working-directory: iosworld
+        timeout-minutes: 70
         run: |
           t0=$(date +%s)
           set -o pipefail
-          ./iphone/bootstrap/bootstrap_ios_apps.sh --device "$SIM_DEVICE_NAME" --os "$SIM_OS" --no-open-simulator --no-env-file \
-            2>&1 | tee "$OUT/bootstrap.log"
+          python3 scripts/bootstrap_apps.py --iosworld-root iosworld --log "$OUT/bootstrap.log" -- \
+            --device "$SIM_DEVICE_NAME" --os "$SIM_OS" --no-open-simulator --no-env-file > /dev/null || true
           echo "bootstrap_seconds=$(( $(date +%s) - t0 ))" | tee -a "$OUT/timings.txt"
           grep -E "Success: [0-9]+ \| Failed: [0-9]+" "$OUT/bootstrap.log" | tail -1 | tee "$OUT/bootstrap_summary.txt"
-          grep -q "Failed: 0" "$OUT/bootstrap_summary.txt" || { echo "::error::bootstrap reported failed apps"; exit 1; }
+          tail -3 "$OUT/bootstrap.log"
+          grep -qE "Failed: 0" "$OUT/bootstrap_summary.txt" || { echo "::error::bootstrap reported failed apps"; exit 1; }
           # bootstrap may have re-selected the device: use whatever it actually installed onto
-          . iphone/bootstrap/.last_bootstrap_state.env
+          . iosworld/iphone/bootstrap/.last_bootstrap_state.env
           echo "SIMCTL_UDID=$BOOTSTRAP_SIMCTL_UDID" >> "$GITHUB_ENV"
 
       - name: Start local mock model server
