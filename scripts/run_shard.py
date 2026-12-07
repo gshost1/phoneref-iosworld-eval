@@ -1,0 +1,117 @@
+#!/usr/bin/env python3
+"""Run this shard's iOSWorld tasks through `phoneref.iosworld_adapter`, one subprocess per task.
+
+Keeps going when a task errors; writes `<out>/shard_summary.json` (exit code, wall time, step/outcome hints per task).
+Secrets are never passed on argv: the adapter only gets the *name* of the env var (`--api-key-env`).
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import shard_tasks  # noqa: E402
+
+FORBIDDEN = ("qwen3.5", "qwen-vl", "qwen2-vl", "qwen2.5-vl", "qwen3-vl")
+
+
+def check_model_name(name: str) -> None:
+    low = name.lower()
+    hit = next((t for t in FORBIDDEN if t in low), None)
+    if hit:
+        raise SystemExit(f"error: model name {name!r} contains {hit!r}; iOSWorld would switch to mobile_use mode. "
+                         "Serve it as phoneref-4b / phoneref-inkling / phoneref-mock.")
+
+
+def task_hints(run_dir: Path) -> dict:
+    """Cheap facts from the run dir: trajectory length, final action, state-file count."""
+    hints: dict = {"trajectory": False}
+    for tj in sorted(run_dir.rglob("trajectory.json"))[:1]:
+        try:
+            data = json.loads(tj.read_text(encoding="utf-8"))
+            steps = data if isinstance(data, list) else data.get("steps") or data.get("trajectory") or []
+            hints.update(trajectory=True, trajectory_steps=len(steps) if hasattr(steps, "__len__") else None)
+        except (OSError, ValueError):
+            hints["trajectory_error"] = True
+    hints["ui_xml_files"] = len(list(run_dir.rglob("ui.xml")))
+    hints["phoneref_state_files"] = len(list(run_dir.rglob("phoneref_state/*.json")))
+    return hints
+
+
+def main() -> int:
+    p = argparse.ArgumentParser()
+    p.add_argument("--iosworld-root", required=True)
+    p.add_argument("--python", required=True, help="iOSWorld venv python (has the Appium client)")
+    p.add_argument("--out", required=True)
+    p.add_argument("--model-label", required=True)
+    p.add_argument("--base-url", required=True)
+    p.add_argument("--model-name", required=True)
+    p.add_argument("--mode", choices=("compact", "native"), default="compact")
+    p.add_argument("--max-steps", type=int, default=35)
+    p.add_argument("--task-timeout", type=int, default=420)
+    p.add_argument("--wall-timeout", type=int, default=900, help="hard per-task subprocess limit (s)")
+    p.add_argument("--shard-index", type=int, default=0)
+    p.add_argument("--shard-count", type=int, default=1)
+    p.add_argument("--task-limit", default="0")
+    p.add_argument("--task-ids", default="")
+    p.add_argument("--api-key-env", default="")
+    p.add_argument("--evaluate", action="store_true")
+    ns = p.parse_args()
+
+    check_model_name(ns.model_name)
+    root = Path(ns.iosworld_root).resolve()
+    out = Path(ns.out).resolve()
+    out.mkdir(parents=True, exist_ok=True)
+    tasks = json.loads((root / "tasks.json").read_text(encoding="utf-8"))
+    ids = [i.strip() for i in ns.task_ids.split(",") if i.strip()]
+    chosen = shard_tasks.select(tasks, shard_index=ns.shard_index, shard_count=ns.shard_count,
+                                task_limit=int(ns.task_limit or 0), task_ids=ids or None)
+    print(f"shard {ns.shard_index}/{ns.shard_count}: {len(chosen)} task(s): {chosen}", flush=True)
+
+    results = []
+    started = time.time()
+    for tid in chosen:
+        run_dir = out / "runs" / tid
+        run_dir.mkdir(parents=True, exist_ok=True)
+        cmd = [ns.python, "-m", "phoneref.iosworld_adapter", ns.mode, "--iosworld-root", str(root),
+               "--base-url", ns.base_url, "--model", ns.model_name, "--task", tid, "--max-steps", str(ns.max_steps)]
+        if ns.mode == "compact":
+            cmd += ["--run-dir", str(run_dir), "--task-timeout", str(ns.task_timeout)]
+            if ns.evaluate:
+                cmd.append("--evaluate")
+        else:
+            cmd += ["--run-dir", str(run_dir), "--run"]
+        if ns.api_key_env:
+            cmd += ["--api-key-env", ns.api_key_env]
+        t0 = time.time()
+        timed_out = False
+        with (run_dir / "adapter.log").open("w", encoding="utf-8") as log:
+            try:
+                rc = subprocess.run(cmd, cwd=root, stdout=log, stderr=subprocess.STDOUT, env=os.environ.copy(),
+                                    timeout=ns.wall_timeout).returncode
+            except subprocess.TimeoutExpired:
+                rc, timed_out = 124, True
+        rec = {"task": tid, "exit_code": rc, "timed_out": timed_out, "seconds": round(time.time() - t0, 1),
+               **task_hints(run_dir)}
+        results.append(rec)
+        print(json.dumps(rec), flush=True)
+
+    summary = {
+        "model_label": ns.model_label, "model_name": ns.model_name, "mode": ns.mode,
+        "shard_index": ns.shard_index, "shard_count": ns.shard_count, "max_steps": ns.max_steps,
+        "evaluate": ns.evaluate, "tasks": results, "total_seconds": round(time.time() - started, 1),
+        "ok": sum(1 for r in results if r["exit_code"] == 0), "failed": sum(1 for r in results if r["exit_code"] != 0),
+    }
+    (out / "shard_summary.json").write_text(json.dumps(summary, indent=2), encoding="utf-8")
+    print(f"shard done: ok={summary['ok']} failed={summary['failed']}", flush=True)
+    return 0  # per-task failures are recorded, not fatal: the artifact is the product
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

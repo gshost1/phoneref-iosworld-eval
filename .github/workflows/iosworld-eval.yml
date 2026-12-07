@@ -1,0 +1,275 @@
+name: iosworld-eval
+
+# Manual dispatch only (no PR-based triggers): this repo is public and the jobs can read secrets.
+on:
+  workflow_dispatch:
+    inputs:
+      model_label:
+        description: "Label for this run (artifact name), e.g. mock-smoke, inkling-base, inkling-v2"
+        required: true
+        type: string
+      base_url:
+        description: "mock = local $0 mock server | secret = repo secret IOSWORLD_BASE_URL (URL stays masked in logs) | or a literal http(s)://.../v1 (visible in public logs!)"
+        required: false
+        default: "mock"
+        type: string
+      model_name:
+        description: "Served model name. Must NOT contain qwen3.5 / qwen-vl / qwen2-vl / qwen2.5-vl / qwen3-vl"
+        required: false
+        default: "phoneref-mock"
+        type: string
+      shards:
+        description: "Number of concurrent macos-26 runners (1-5)"
+        required: false
+        default: "1"
+        type: choice
+        options: ["1", "2", "3", "4", "5"]
+      task_limit:
+        description: "Max tasks per shard (0 or empty = all of the shard's tasks)"
+        required: false
+        default: "1"
+        type: string
+      task_ids:
+        description: "Optional comma-separated explicit task ids (e.g. clock-001)"
+        required: false
+        default: ""
+        type: string
+      mode:
+        description: "compact = phoneref @eN tools | native = iOSWorld's own xml-agent prompt (untested in CI)"
+        required: false
+        default: "compact"
+        type: choice
+        options: ["compact", "native"]
+      max_steps:
+        description: "Step budget per task"
+        required: false
+        default: "35"
+        type: string
+      evaluate:
+        description: "Run iOSWorld's LLM rubric judge (needs repo secret OPENAI_API_KEY)"
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: read
+
+env:
+  # Pinned upstream commit of ljang0/iOSWorld, for reproducibility.
+  IOSWORLD_REPO: ljang0/iOSWorld
+  IOSWORLD_SHA: c59287b6ec9a9d0d7269613ad873f6aa9db0f42c
+
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      matrix: ${{ steps.plan.outputs.matrix }}
+    steps:
+      - name: Validate inputs and build shard matrix
+        id: plan
+        env:
+          IN_MODEL_NAME: ${{ inputs.model_name }}
+          IN_SHARDS: ${{ inputs.shards }}
+          IN_MODE: ${{ inputs.mode }}
+          IN_LABEL: ${{ inputs.model_label }}
+          IN_BASE_URL: ${{ inputs.base_url }}
+          IN_TASK_LIMIT: ${{ inputs.task_limit }}
+          IN_MAX_STEPS: ${{ inputs.max_steps }}
+        run: |
+          python3 - <<'PY'
+          import json, os, re, sys
+          name = os.environ["IN_MODEL_NAME"].strip()
+          bad = [t for t in ("qwen3.5", "qwen-vl", "qwen2-vl", "qwen2.5-vl", "qwen3-vl") if t in name.lower()]
+          if bad or not re.fullmatch(r"[A-Za-z0-9._:/-]{1,80}", name):
+              sys.exit(f"error: model_name {name!r} is invalid or contains {bad} (iOSWorld would switch to mobile_use mode)")
+          if not re.fullmatch(r"[A-Za-z0-9._-]{1,60}", os.environ["IN_LABEL"]):
+              sys.exit("error: model_label must match [A-Za-z0-9._-]{1,60}")
+          if os.environ["IN_MODE"] not in ("compact", "native"):
+              sys.exit("error: mode must be compact or native")
+          b = os.environ["IN_BASE_URL"].strip()
+          if b not in ("mock", "secret") and not re.fullmatch(r"https?://\S+", b):
+              sys.exit("error: base_url must be mock, secret, or an http(s) URL")
+          for k in ("IN_TASK_LIMIT", "IN_MAX_STEPS"):
+              v = os.environ[k].strip() or "0"
+              if not v.isdigit():
+                  sys.exit(f"error: {k} must be an integer")
+          n = int(os.environ["IN_SHARDS"])
+          if not 1 <= n <= 5:
+              sys.exit("error: shards must be 1..5")
+          with open(os.environ["GITHUB_OUTPUT"], "a") as f:
+              f.write("matrix=" + json.dumps({"shard": list(range(n))}) + "\n")
+          print("shards:", n)
+          PY
+
+  shard:
+    needs: plan
+    runs-on: macos-26
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
+    env:
+      SHARD_INDEX: ${{ matrix.shard }}
+      SHARD_COUNT: ${{ inputs.shards }}
+      MODEL_LABEL: ${{ inputs.model_label }}
+      MODEL_NAME: ${{ inputs.model_name }}
+      BASE_URL_INPUT: ${{ inputs.base_url }}
+      TASK_LIMIT: ${{ inputs.task_limit }}
+      TASK_IDS: ${{ inputs.task_ids }}
+      MODE: ${{ inputs.mode }}
+      MAX_STEPS: ${{ inputs.max_steps }}
+      EVALUATE: ${{ inputs.evaluate }}
+      # Secrets are only ever read from env by name; never put them on a command line or echo them.
+      IOSWORLD_API_KEY: ${{ secrets.IOSWORLD_API_KEY }}
+      IOSWORLD_BASE_URL: ${{ secrets.IOSWORLD_BASE_URL }}
+      OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+      OUT: ${{ github.workspace }}/out
+    steps:
+      - name: Checkout this repo
+        uses: actions/checkout@v4
+
+      - name: Checkout iOSWorld (pinned)
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ env.IOSWORLD_REPO }}
+          ref: ${{ env.IOSWORLD_SHA }}
+          path: iosworld
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Environment info
+        run: |
+          mkdir -p "$OUT"
+          {
+            echo "## toolchain"
+            sw_vers; uname -m
+            xcodebuild -version; xcode-select -p
+            python3 --version; node --version; npm --version
+            echo "## runtimes"; xcrun simctl list runtimes
+            echo "## iPhone devices"; xcrun simctl list devices available | grep -i iphone || true
+          } 2>&1 | tee "$OUT/env_info.txt"
+
+      - name: Offline unit tests
+        run: python3 -m unittest discover -s tests -v
+
+      - name: Resolve endpoint
+        run: |
+          case "$BASE_URL_INPUT" in
+            mock)   echo "BASE_URL=http://127.0.0.1:18080/v1" >> "$GITHUB_ENV" ;;
+            secret)
+              if [ -z "$IOSWORLD_BASE_URL" ]; then echo "error: base_url=secret but repo secret IOSWORLD_BASE_URL is empty"; exit 1; fi
+              echo "BASE_URL=$IOSWORLD_BASE_URL" >> "$GITHUB_ENV" ;;
+            *)      echo "BASE_URL=$BASE_URL_INPUT" >> "$GITHUB_ENV" ;;
+          esac
+          if [ "$EVALUATE" = "true" ] && [ -z "$OPENAI_API_KEY" ]; then
+            echo "error: evaluate=true but repo secret OPENAI_API_KEY is empty"; exit 1
+          fi
+          if [ "$BASE_URL_INPUT" != "mock" ]; then echo "API_KEY_ENV=IOSWORLD_API_KEY" >> "$GITHUB_ENV"; else echo "API_KEY_ENV=" >> "$GITHUB_ENV"; fi
+
+      - name: Setup iOSWorld (Appium 3 + xcuitest)
+        id: setup
+        working-directory: iosworld
+        run: |
+          t0=$(date +%s)
+          ./scripts/setup_env.sh 2>&1 | tee "$OUT/setup_env.log"
+          echo "setup_seconds=$(( $(date +%s) - t0 ))" | tee -a "$OUT/timings.txt"
+          appium --version | tee -a "$OUT/env_info.txt"
+          appium driver list --installed 2>&1 | tee -a "$OUT/env_info.txt"
+
+      - name: Select and boot iOS 26 simulator
+        run: |
+          python3 scripts/select_simulator.py | tee "$OUT/sim_select.txt" >> "$GITHUB_ENV"
+          set -a; . "$OUT/sim_select.txt"; set +a
+          echo "Using $SIM_DEVICE_NAME ($SIM_UDID) on $SIM_RUNTIME"
+          xcrun simctl boot "$SIM_UDID" 2>/dev/null || true
+          xcrun simctl bootstatus "$SIM_UDID" -b
+          xcrun simctl list devices booted
+
+      - name: Bootstrap the 26 SwiftUI apps
+        working-directory: iosworld
+        run: |
+          t0=$(date +%s)
+          set -o pipefail
+          ./iphone/bootstrap/bootstrap_ios_apps.sh --device "$SIM_DEVICE_NAME" --os "$SIM_OS" --no-open-simulator --no-env-file \
+            2>&1 | tee "$OUT/bootstrap.log"
+          echo "bootstrap_seconds=$(( $(date +%s) - t0 ))" | tee -a "$OUT/timings.txt"
+          grep -E "Success: [0-9]+ \| Failed: [0-9]+" "$OUT/bootstrap.log" | tail -1 | tee "$OUT/bootstrap_summary.txt"
+          grep -q "Failed: 0" "$OUT/bootstrap_summary.txt" || { echo "::error::bootstrap reported failed apps"; exit 1; }
+          # bootstrap may have re-selected the device: use whatever it actually installed onto
+          . iphone/bootstrap/.last_bootstrap_state.env
+          echo "SIMCTL_UDID=$BOOTSTRAP_SIMCTL_UDID" >> "$GITHUB_ENV"
+
+      - name: Start local mock model server
+        if: ${{ inputs.base_url == 'mock' }}
+        run: |
+          nohup python3 scripts/mock_openai_server.py --port 18080 > "$OUT/mock_server.log" 2>&1 &
+          for i in $(seq 1 20); do curl -fsS http://127.0.0.1:18080/v1/models >/dev/null && break; sleep 0.5; done
+          curl -fsS http://127.0.0.1:18080/v1/models
+
+      - name: Start Appium
+        run: |
+          nohup appium --port 4723 --log "$OUT/appium.log" > "$OUT/appium_stdout.log" 2>&1 &
+          for i in $(seq 1 60); do
+            curl -fsS http://127.0.0.1:4723/status >/dev/null 2>&1 && { echo "appium ready after ${i}s"; break; }
+            sleep 1
+          done
+          curl -fsS http://127.0.0.1:4723/status
+
+      - name: Native mode needs iOSWorld's dotenv to point at our endpoint
+        if: ${{ inputs.mode == 'native' }}
+        working-directory: iosworld
+        run: |
+          # run_task_by_id.sh sources this file after the shell env, so it must carry our endpoint. Values stay in env/masked.
+          {
+            echo "VLLM_BASE_URL=$BASE_URL"
+            echo "VLLM_API_KEY=${IOSWORLD_API_KEY:-EMPTY}"
+            echo "LLM_PROVIDER=vllm"
+            echo "LLM_MODEL=$MODEL_NAME"
+            if [ -n "$OPENAI_API_KEY" ]; then echo "OPENAI_API_KEY=$OPENAI_API_KEY"; fi
+          } > .env
+
+      - name: Run this shard's tasks
+        run: |
+          t0=$(date +%s)
+          extra=()
+          [ "$EVALUATE" = "true" ] && extra+=(--evaluate)
+          [ -n "$API_KEY_ENV" ] && extra+=(--api-key-env "$API_KEY_ENV")
+          PYTHONPATH="$GITHUB_WORKSPACE" python3 scripts/run_shard.py \
+            --iosworld-root iosworld --python "$GITHUB_WORKSPACE/iosworld/.venv/bin/python" \
+            --out "$OUT/shard" --model-label "$MODEL_LABEL" --base-url "$BASE_URL" --model-name "$MODEL_NAME" \
+            --mode "$MODE" --max-steps "${MAX_STEPS:-35}" --shard-index "$SHARD_INDEX" --shard-count "$SHARD_COUNT" \
+            --task-limit "${TASK_LIMIT:-0}" --task-ids "$TASK_IDS" "${extra[@]}" 2>&1 | tee "$OUT/run_shard.log"
+          echo "task_run_seconds=$(( $(date +%s) - t0 ))" | tee -a "$OUT/timings.txt"
+
+      - name: Collect traces
+        if: ${{ always() }}
+        run: |
+          mkdir -p "$OUT/shard/runs"
+          PYTHONPATH="$GITHUB_WORKSPACE" python3 -m phoneref.iosworld_adapter collect "$OUT/shard/runs" \
+            --out "$OUT/traces-shard${SHARD_INDEX}.tar.gz" || true
+          # Keep one real ui.xml + screenshot-free trace dir uncompressed for quick inspection.
+          for d in "$OUT"/shard/runs/*/; do
+            find "$d" -name ui.xml | head -3 | while read -r f; do mkdir -p "$OUT/samples/$(basename "$d")"; cp "$f" "$OUT/samples/$(basename "$d")/$(echo "$f" | tr '/' '_')"; done
+          done
+          tail -c 4000000 "$OUT/appium.log" > "$OUT/appium_tail.log" 2>/dev/null || true
+          rm -f "$OUT/appium.log"
+          xcrun simctl list devices booted > "$OUT/sim_final.txt" 2>&1 || true
+
+      - name: Upload artifact
+        if: ${{ always() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: iosworld-${{ inputs.model_label }}-shard${{ matrix.shard }}
+          path: |
+            out/
+            !out/shard/runs/**/*.png
+            !out/shard/runs/**/*.jpg
+          retention-days: 14
+          if-no-files-found: warn
