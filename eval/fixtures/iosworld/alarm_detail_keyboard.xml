@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<AppiumAUT>
+  <XCUIElementTypeApplication type="XCUIElementTypeApplication" name="Clock" label="Clock" enabled="true" visible="true" accessible="false" x="0" y="0" width="393" height="852" index="0">
+    <XCUIElementTypeWindow type="XCUIElementTypeWindow" enabled="true" visible="true" accessible="false" x="0" y="0" width="393" height="852" index="0">
+      <XCUIElementTypeNavigationBar type="XCUIElementTypeNavigationBar" name="Edit Alarm" enabled="true" visible="true" accessible="false" x="0" y="59" width="393" height="44" index="0">
+        <XCUIElementTypeButton type="XCUIElementTypeButton" name="BackButton" label="Alarms" enabled="true" visible="true" accessible="true" x="8" y="59" width="90" height="44" index="0"/>
+        <XCUIElementTypeButton type="XCUIElementTypeButton" name="Save" label="Save" enabled="false" visible="true" accessible="true" x="320" y="59" width="60" height="44" index="1"/>
+      </XCUIElementTypeNavigationBar>
+      <XCUIElementTypeTextField type="XCUIElementTypeTextField" value="Gym" name="alarm-label-field" label="Label" enabled="true" visible="true" accessible="true" x="16" y="130" width="361" height="44" index="1"/>
+      <XCUIElementTypeSecureTextField type="XCUIElementTypeSecureTextField" name="pin-field" label="PIN" enabled="true" visible="true" accessible="true" x="16" y="190" width="361" height="44" index="2"/>
+      <XCUIElementTypeSearchField type="XCUIElementTypeSearchField" value="Search" name="Search" label="Search" enabled="true" visible="true" accessible="true" x="16" y="250" width="361" height="36" index="3"/>
+      <XCUIElementTypeButton type="XCUIElementTypeButton" name="Delete Alarm" label="Delete Alarm" enabled="true" visible="true" accessible="true" x="16" y="320" width="361" height="44" index="4"/>
+      <XCUIElementTypeKeyboard type="XCUIElementTypeKeyboard" enabled="true" visible="true" accessible="false" x="0" y="518" width="393" height="334" index="5">
+        <XCUIElementTypeKey type="XCUIElementTypeKey" name="q" label="q" enabled="true" visible="true" accessible="false" x="3" y="530" width="36" height="46" index="0"/>
+        <XCUIElementTypeKey type="XCUIElementTypeKey" name="return" label="return" enabled="true" visible="true" accessible="false" x="300" y="760" width="90" height="46" index="1"/>
+        <XCUIElementTypeButton type="XCUIElementTypeButton" name="Dictate" label="Dictate" enabled="true" visible="true" accessible="true" x="340" y="800" width="40" height="40" index="2"/>
+      </XCUIElementTypeKeyboard>
+    </XCUIElementTypeWindow>
+  </XCUIElementTypeApplication>
+</AppiumAUT>

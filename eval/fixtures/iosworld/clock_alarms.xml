@@ -1,0 +1,31 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<AppiumAUT>
+  <XCUIElementTypeApplication type="XCUIElementTypeApplication" name="Clock" label="Clock" enabled="true" visible="true" accessible="false" x="0" y="0" width="393" height="852" index="0">
+    <XCUIElementTypeWindow type="XCUIElementTypeWindow" enabled="true" visible="true" accessible="false" x="0" y="0" width="393" height="852" index="0">
+      <XCUIElementTypeOther type="XCUIElementTypeOther" enabled="true" visible="true" accessible="false" x="0" y="0" width="393" height="852" index="0">
+        <XCUIElementTypeNavigationBar type="XCUIElementTypeNavigationBar" name="Alarms" enabled="true" visible="true" accessible="false" x="0" y="59" width="393" height="96" index="0">
+          <XCUIElementTypeButton type="XCUIElementTypeButton" name="Settings" label="Settings" enabled="true" visible="true" accessible="true" x="16" y="63" width="80" height="44" index="0"/>
+          <XCUIElementTypeButton type="XCUIElementTypeButton" name="add-alarm" label="Add" enabled="true" visible="true" accessible="true" x="337" y="63" width="44" height="44" index="1"/>
+          <XCUIElementTypeStaticText type="XCUIElementTypeStaticText" value="Alarms" name="Alarms" label="Alarms" enabled="true" visible="true" accessible="true" x="16" y="107" width="140" height="41" index="2"/>
+        </XCUIElementTypeNavigationBar>
+        <XCUIElementTypeTable type="XCUIElementTypeTable" enabled="true" visible="true" accessible="false" x="0" y="155" width="393" height="600" index="1">
+          <XCUIElementTypeCell type="XCUIElementTypeCell" name="alarm-row-0" label="6:45 AM, Gym" enabled="true" visible="true" accessible="true" x="0" y="155" width="393" height="80" index="0">
+            <XCUIElementTypeStaticText type="XCUIElementTypeStaticText" value="6:45 AM" name="6:45 AM" label="6:45 AM" enabled="true" visible="true" accessible="true" x="16" y="165" width="120" height="40" index="0"/>
+            <XCUIElementTypeStaticText type="XCUIElementTypeStaticText" value="Gym" name="Gym" label="Gym" enabled="true" visible="true" accessible="true" x="16" y="205" width="60" height="22" index="1"/>
+            <XCUIElementTypeSwitch type="XCUIElementTypeSwitch" value="1" name="Gym alarm" label="Gym alarm" enabled="true" visible="true" accessible="true" x="322" y="180" width="51" height="31" index="2"/>
+          </XCUIElementTypeCell>
+          <XCUIElementTypeCell type="XCUIElementTypeCell" name="alarm-row-1" label="7:30 AM, Work" enabled="true" visible="true" accessible="true" x="0" y="235" width="393" height="80" index="1">
+            <XCUIElementTypeStaticText type="XCUIElementTypeStaticText" value="7:30 AM" name="7:30 AM" label="7:30 AM" enabled="true" visible="true" accessible="true" x="16" y="245" width="120" height="40" index="0"/>
+            <XCUIElementTypeSwitch type="XCUIElementTypeSwitch" value="0" name="Work alarm" label="Work alarm" enabled="true" visible="true" accessible="true" x="322" y="260" width="51" height="31" index="1"/>
+          </XCUIElementTypeCell>
+          <XCUIElementTypeCell type="XCUIElementTypeCell" name="off-screen-row" label="Offscreen hidden row" enabled="true" visible="false" accessible="true" x="0" y="900" width="393" height="80" index="2"/>
+        </XCUIElementTypeTable>
+        <XCUIElementTypeOther type="XCUIElementTypeOther" enabled="true" visible="true" accessible="false" x="0" y="0" width="0" height="0" index="2"/>
+        <XCUIElementTypeTabBar type="XCUIElementTypeTabBar" name="Tab Bar" enabled="true" visible="true" accessible="false" x="0" y="769" width="393" height="83" index="3">
+          <XCUIElementTypeButton type="XCUIElementTypeButton" value="1" name="alarm.fill" label="Alarms" enabled="true" visible="true" accessible="true" x="16" y="770" width="90" height="49" index="0"/>
+          <XCUIElementTypeButton type="XCUIElementTypeButton" name="timer" label="Timer" enabled="true" visible="true" accessible="true" x="150" y="770" width="90" height="49" index="1"/>
+        </XCUIElementTypeTabBar>
+      </XCUIElementTypeOther>
+    </XCUIElementTypeWindow>
+  </XCUIElementTypeApplication>
+</AppiumAUT>
