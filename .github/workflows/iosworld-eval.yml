@@ -186,7 +186,9 @@ jobs:
       - name: Select and boot iOS 26 simulator
         run: |
           python3 scripts/select_simulator.py | tee "$OUT/sim_select.txt" >> "$GITHUB_ENV"
-          set -a; . "$OUT/sim_select.txt"; set +a
+          SIM_UDID=$(sed -n 's/^SIM_UDID=//p' "$OUT/sim_select.txt")
+          SIM_DEVICE_NAME=$(sed -n 's/^SIM_DEVICE_NAME=//p' "$OUT/sim_select.txt")
+          SIM_RUNTIME=$(sed -n 's/^SIM_RUNTIME=//p' "$OUT/sim_select.txt")
           echo "Using $SIM_DEVICE_NAME ($SIM_UDID) on $SIM_RUNTIME"
           xcrun simctl boot "$SIM_UDID" 2>/dev/null || true
           xcrun simctl bootstatus "$SIM_UDID" -b
