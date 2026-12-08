@@ -238,6 +238,14 @@ jobs:
           done
           curl -fsS http://127.0.0.1:4723/status
 
+      - name: Warm up WebDriverAgent (cold build exceeds Appium's default 60s launch timeout)
+        timeout-minutes: 30
+        run: |
+          t0=$(date +%s)
+          iosworld/.venv/bin/python scripts/warm_wda.py --udid "$SIMCTL_UDID" --device-name "$SIM_DEVICE_NAME" \
+            --platform-version "$SIM_OS" 2>&1 | tee "$OUT/warm_wda.log"
+          echo "wda_warm_seconds=$(( $(date +%s) - t0 ))" | tee -a "$OUT/timings.txt"
+
       - name: Native mode needs iOSWorld's dotenv to point at our endpoint
         if: ${{ inputs.mode == 'native' }}
         working-directory: iosworld
