@@ -458,6 +458,23 @@ ASK_USER_REPLY = (
     "proceed with the most reasonable interpretation."
 )
 
+# iOSWorld's observe() gives up on getPageSource after 60 s and hands the agent a step with no `source`. Its own
+# xml-agent then tells the model "Accessibility tree unavailable this step (timed out)" and still asks it for an
+# action (llm_action_generator.py, build_user_message). We do the same instead of a blind wait, so the model can
+# leave a screen whose tree never loads (back/home/swipe/open_app/done) instead of re-reading it until the timeout.
+TREE_UNAVAILABLE_TEXT = (
+    "Accessibility tree unavailable this step (timed out). No @eN refs on this screen: "
+    "use back, home, swipe, open_app or done."
+)
+MISSING_TREE_MODES = ("ask", "wait")
+
+
+def unavailable_screen() -> IOSWorldScreen:
+    """Placeholder observation for a step whose page source timed out: no refs, just the notice."""
+    snap = Snapshot(bundle_id="unknown", screen="", elements=[], text=TREE_UNAVAILABLE_TEXT)
+    w, h = DEFAULT_WINDOW
+    return IOSWorldScreen(snapshot=snap, width=w, height=h, app_name="", bundle_id="unknown")
+
 
 def load_manifest(path: str | os.PathLike[str] | None) -> dict[str, dict[str, str]] | None:
     if not path:
@@ -482,11 +499,14 @@ def agent_step(
     prefer_ids: bool = True,
     ask_user_reply: str = ASK_USER_REPLY,
     note: str | None = None,
+    on_missing_tree: str = "ask",
 ) -> dict[str, Any]:
     """One iOSWorld agent turn: payload (stdin JSON) -> `{"actions": [...], "summary": ...}`.
 
     Used by `--agent-cmd` (stdin/stdout JSON) and by the in-process `compact` launcher.
     `call_model(messages) -> (tool, arguments)` is injected (see `make_model_caller`) so tests need no network.
+    With no page source this step (iOSWorld's 60 s getPageSource timeout), `on_missing_tree="ask"` sends the model
+    `TREE_UNAVAILABLE_TEXT` like iOSWorld's own xml-agent; `"wait"` keeps the old blind `wait(1.0)` (no model call).
     The phoneref multi-turn message list (exact SFT/inference format from `phoneref.chat`) is persisted in
     `state_dir/<task>.iter<N>.json`; it doubles as the phoneref-format trace to copy back into the repo.
     """
@@ -494,9 +514,12 @@ def agent_step(
 
     obs = payload.get("observation") or {}
     source = obs.get("source")
-    if not source or not Path(source).exists():
+    if source and Path(source).exists():
+        screen = build_screen_from_file(source)
+    elif on_missing_tree == "wait":
         return {"actions": [{"type": "wait", "duration": 1.0}], "summary": "no accessibility tree this step"}
-    screen = build_screen_from_file(source)
+    else:
+        screen = unavailable_screen()
     state_dir.mkdir(parents=True, exist_ok=True)
     path = _state_path(state_dir, payload)
     step = int(payload.get("step") or 1)
@@ -551,7 +574,10 @@ def agent_step(
         plan = ActionPlan([{"type": "wait", "duration": 0.5}])
     state["pending_ask"] = plan.ask_user
     path.write_text(json.dumps(state, ensure_ascii=False), encoding="utf-8")
-    return {"actions": plan.actions, "summary": f"{tool} {json.dumps(args, sort_keys=True)}"}
+    out: dict[str, Any] = {"actions": plan.actions, "summary": f"{tool} {json.dumps(args, sort_keys=True)}"}
+    if screen.snapshot.text == TREE_UNAVAILABLE_TEXT:
+        out["tree_unavailable"] = True
+    return out
 
 
 def make_model_caller(base_url: str, model: str, *, api_key_env: str | None = None, temperature: float = 0.0,
@@ -604,7 +630,8 @@ _CU_DETECTORS = ("is_qwen_cu_model", "is_cua_model", "is_claude_cu_model", "is_g
 
 
 def make_inprocess_generator(
-    call_model: Any, state_dir: Path, *, manifest: dict[str, dict[str, str]] | None = None, prefer_ids: bool = True
+    call_model: Any, state_dir: Path, *, manifest: dict[str, dict[str, str]] | None = None, prefer_ids: bool = True,
+    on_missing_tree: str = "ask",
 ) -> Any:
     """Drop-in for `llm_action_generator.generate_actions_inprocess` (same kwargs / 5-tuple return)."""
 
@@ -615,7 +642,7 @@ def make_inprocess_generator(
             p["step"] = 1  # iOSWorld starts a fresh conversation per task: reset our state too
         out = agent_step(
             p, call_model=call_model, state_dir=state_dir, manifest=app_manifest or manifest,
-            prefer_ids=prefer_ids, note=stuck_hint,
+            prefer_ids=prefer_ids, note=stuck_hint, on_missing_tree=on_missing_tree,
         )
         # iOSWorld logs `conversation` as [{"role","text"}]; mirror a readable transcript.
         conv = list(conversation or [])
@@ -660,6 +687,25 @@ def extract_task(tasks_json: str | os.PathLike[str], task_id: str, out_path: str
     return task
 
 
+def harden_task_timeout(agent: Any) -> type[BaseException]:
+    """Make iOSWorld's per-task timeout impossible to swallow.
+
+    appium_agent arms `signal.alarm(--task-timeout)` and raises `TaskTimeout(Exception)`. When the alarm fires inside
+    one of its broad `except Exception` blocks (e.g. observe() around the 60 s getPageSource wait) the timeout is logged
+    as "getPageSource failed ... exceeded 420s timeout" and dropped; the alarm is one-shot, so the task then runs on
+    until run_shard's wall-clock kill and leaves no trajectory.json. The handler raises, and `except TaskTimeout`
+    catches, the module-global name, so rebinding it to a BaseException subclass routes every timeout to iOSWorld's
+    own task_timeout path (status failed, trajectory + task.json written) without editing iOSWorld.
+    """
+    original = getattr(agent, "TaskTimeout", None)
+    if isinstance(original, type) and not issubclass(original, Exception):
+        return original  # already hardened
+    doc = (original.__doc__ if isinstance(original, type) else None) or "Raised when a single task exceeds its timeout."
+    hardened = type("TaskTimeout", (BaseException,), {"__doc__": doc, "__module__": getattr(agent, "__name__", None)})
+    agent.TaskTimeout = hardened
+    return hardened
+
+
 def run_compact(iosworld_root: str | os.PathLike[str], appium_argv: Sequence[str], generator: Any) -> int:
     """Import iOSWorld's appium_agent, patch in `generator`, run it. Needs iOSWorld's own Python env."""
     import importlib
@@ -674,6 +720,7 @@ def run_compact(iosworld_root: str | os.PathLike[str], appium_argv: Sequence[str
             setattr(lag, name, lambda *_a, **_k: False)
     lag.generate_actions_inprocess = generator
     agent = importlib.import_module("appium_agent")
+    harden_task_timeout(agent)
     sys.argv = ["appium_agent.py", *appium_argv]
     return int(agent.main() or 0)
 
@@ -746,6 +793,9 @@ def _caller_from_ns(ns: argparse.Namespace) -> Any:
 
 
 def _add_model_flags(p: argparse.ArgumentParser) -> None:
+    p.add_argument("--missing-tree", choices=MISSING_TREE_MODES, default="ask",
+                   help="step with no page source (iOSWorld's 60 s getPageSource timeout): ask = tell the model the "
+                        "tree is unavailable, like iOSWorld's xml-agent (default); wait = blind wait(1.0), no model call")
     p.add_argument("--reasoning-effort", default="",
                    help="sent as chat_template_kwargs.reasoning_effort (e.g. none); default: not sent")
     p.add_argument("--extra-body", default="",
@@ -766,7 +816,8 @@ def _cmd_agent_cmd(ns: argparse.Namespace) -> int:
     payload = json.loads(raw)
     caller = _caller_from_ns(ns)
     out = agent_step(payload, call_model=caller, state_dir=Path(ns.state_dir),
-                     manifest=load_manifest(ns.app_manifest), prefer_ids=not ns.no_ids)
+                     manifest=load_manifest(ns.app_manifest), prefer_ids=not ns.no_ids,
+                     on_missing_tree=ns.missing_tree)
     sys.stdout.write(json.dumps(out) + "\n")
     return 0
 
@@ -809,7 +860,8 @@ def _cmd_compact(ns: argparse.Namespace) -> int:
     caller = _caller_from_ns(ns)  # validates --extra-body even for --print-only
     if ns.print_only:
         return 0
-    gen = make_inprocess_generator(caller, state_dir, manifest=load_manifest(manifest_path), prefer_ids=not ns.no_ids)
+    gen = make_inprocess_generator(caller, state_dir, manifest=load_manifest(manifest_path), prefer_ids=not ns.no_ids,
+                                   on_missing_tree=ns.missing_tree)
     return run_compact(root, argv, gen)
 
 
