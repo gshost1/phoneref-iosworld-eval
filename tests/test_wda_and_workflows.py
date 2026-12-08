@@ -87,6 +87,20 @@ class TestWorkflows(unittest.TestCase):
         self.assertLess(e.index("scripts/start_wda.sh"), e.index("scripts/warm_wda.py"))
         self.assertIn('--udid "$SIMCTL_UDID" --out "$OUT/shard"', e)
 
+    def test_eval_workflow_probe_latency_and_missing_tree(self) -> None:
+        e = (ROOT / ".github/workflows/iosworld-eval.yml").read_text()
+        self.assertIn('--missing-tree "${MISSING_TREE:-ask}"', e)
+        self.assertIn("scripts/source_probe.py", e)
+        self.assertIn("if: ${{ inputs.source_probe != '' }}", e)
+        self.assertIn("scripts/source_latency.py", e)
+        # the probe input is validated in the plan job before it reaches a shell
+        self.assertIn("IN_PROBE: ${{ inputs.source_probe }}", e)
+        # probe runs after the tasks so it can never change what the benchmark run saw
+        self.assertLess(e.index("Run this shard's tasks"), e.index("scripts/source_probe.py"))
+        # benchmark-parity knobs stay at upstream values: no quiescence/depth overrides in the eval workflow
+        for knob in ("waitForQuiescence", "waitForIdleTimeout", "animationCoolOffTimeout", "snapshotMaxDepth"):
+            self.assertNotIn(knob, e)
+
     def test_no_secret_looking_strings(self) -> None:
         pat = re.compile("h" "f_[A-Za-z0-9]{10,}|gh" "p_|s" "k-[A-Za-z0-9]{10,}")
         for p in list((ROOT / ".github").rglob("*.yml")) + list((ROOT / "scripts").glob("*")):

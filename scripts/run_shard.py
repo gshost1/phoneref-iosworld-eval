@@ -98,6 +98,8 @@ def main() -> int:
     p.add_argument("--reseed-batch-size", type=int, default=5, help="apps launched in parallel per reseed batch")
     p.add_argument("--reasoning-effort", default="", help="compact mode: chat_template_kwargs.reasoning_effort")
     p.add_argument("--extra-body", default="", help="compact mode: JSON object merged into each request")
+    p.add_argument("--missing-tree", choices=("ask", "wait"), default="ask",
+                   help="compact mode: step with no page source -> ask the model (iOSWorld behaviour) or blind wait")
     ns = p.parse_args()
 
     check_model_name(ns.model_name)
@@ -150,6 +152,7 @@ def main() -> int:
                 cmd += ["--reasoning-effort", ns.reasoning_effort]
             if ns.extra_body.strip():
                 cmd += ["--extra-body", ns.extra_body]
+            cmd += ["--missing-tree", ns.missing_tree]
         else:
             cmd += ["--run-dir", str(run_dir), "--run"]
         if ns.api_key_env:
@@ -183,7 +186,7 @@ def main() -> int:
     summary = {
         "model_label": ns.model_label, "model_name": ns.model_name, "mode": ns.mode,
         "shard_index": ns.shard_index, "shard_count": ns.shard_count, "max_steps": ns.max_steps,
-        "evaluate": ns.evaluate, "targeted_reseed": targeted, "initial_seed_seconds": shard_seed_seconds,
+        "evaluate": ns.evaluate, "targeted_reseed": targeted, "missing_tree": ns.missing_tree, "initial_seed_seconds": shard_seed_seconds,
         "aborted": aborted, "tasks": results, "total_seconds": round(time.time() - started, 1),
         "ok": sum(1 for r in results if r["exit_code"] == 0), "failed": sum(1 for r in results if r["exit_code"] != 0),
     }

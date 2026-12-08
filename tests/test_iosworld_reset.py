@@ -316,6 +316,16 @@ class TestRunShardOrchestration(unittest.TestCase):
         self.assertEqual("", s["aborted"])
         self.assertEqual([True, True, None], [t.get("reseed_ok") for t in s["tasks"]])
 
+    def test_missing_tree_mode_passes_through(self) -> None:
+        self.assertEqual(0, self.run_main())
+        tasks = [c for c in self.calls if "reseed_apps.py" not in c[1]]
+        self.assertTrue(all(c[c.index("--missing-tree") + 1] == "ask" for c in tasks))
+        self.assertEqual("ask", json.loads((self.out / "shard_summary.json").read_text())["missing_tree"])
+        self.calls.clear()
+        self.assertEqual(0, self.run_main("--missing-tree", "wait"))
+        tasks = [c for c in self.calls if "reseed_apps.py" not in c[1]]
+        self.assertTrue(all(c[c.index("--missing-tree") + 1] == "wait" for c in tasks))
+
     def test_opt_out_leaves_ioswork_default_flow(self) -> None:
         self.assertEqual(0, self.run_main("--no-targeted-reseed"))
         self.assertEqual(["task"] * 3, self.kinds())

@@ -80,6 +80,17 @@ on:
         required: false
         default: false
         type: boolean
+      missing_tree:
+        description: "compact mode, step whose page source timed out (60 s): ask = tell the model the tree is unavailable (iOSWorld xml-agent behaviour) | wait = blind wait(1.0)"
+        required: false
+        default: "ask"
+        type: choice
+        options: ["ask", "wait"]
+      source_probe:
+        description: "Optional ';'-separated screens for the page-source A/B probe after the tasks, e.g. clock;lockedin;cityride:clock.arrow.circlepath (empty = skip)"
+        required: false
+        default: ""
+        type: string
 
 permissions:
   contents: read
@@ -109,6 +120,7 @@ jobs:
           IN_REASONING: ${{ inputs.reasoning_effort }}
           IN_EXTRA_BODY: ${{ inputs.extra_body }}
           IN_CACHE_KEY: ${{ inputs.apps_cache_key }}
+          IN_PROBE: ${{ inputs.source_probe }}
         run: |
           python3 - <<'PY'
           import json, os, re, sys
@@ -131,6 +143,8 @@ jobs:
               sys.exit("error: reasoning_effort must match [A-Za-z0-9._-]{0,20}")
           if not re.fullmatch(r"[A-Za-z0-9._-]{1,200}", os.environ["IN_CACHE_KEY"].strip()):
               sys.exit("error: apps_cache_key must match [A-Za-z0-9._-]{1,200}")
+          if not re.fullmatch(r"[A-Za-z0-9._:,;-]{0,300}", os.environ["IN_PROBE"].strip()):
+              sys.exit("error: source_probe must match [A-Za-z0-9._:,;-]{0,300}")
           raw = os.environ["IN_EXTRA_BODY"].strip()
           if raw:
               try:
@@ -178,6 +192,8 @@ jobs:
       APPS_CACHE_KEY: ${{ inputs.apps_cache_key }}
       COLD_FALLBACK: ${{ inputs.cold_fallback }}
       WDA_KEY_SUFFIX: ${{ inputs.wda_key_suffix }}
+      MISSING_TREE: ${{ inputs.missing_tree }}
+      SOURCE_PROBE: ${{ inputs.source_probe }}
       # Secrets are only ever read from env by name; never put them on a command line or echo them.
       IOSWORLD_API_KEY: ${{ secrets.IOSWORLD_API_KEY }}
       IOSWORLD_BASE_URL: ${{ secrets.IOSWORLD_BASE_URL }}
@@ -405,8 +421,20 @@ jobs:
             --iosworld-root iosworld --python "$GITHUB_WORKSPACE/iosworld/.venv/bin/python" \
             --udid "$SIMCTL_UDID" --out "$OUT/shard" --model-label "$MODEL_LABEL" --base-url "$BASE_URL" --model-name "$MODEL_NAME" \
             --mode "$MODE" --max-steps "${MAX_STEPS:-35}" --shard-index "$SHARD_INDEX" --shard-count "$SHARD_COUNT" \
-            --task-limit "${TASK_LIMIT:-0}" --task-ids "$TASK_IDS" ${extra[@]+"${extra[@]}"} 2>&1 | tee "$OUT/run_shard.log"
+            --task-limit "${TASK_LIMIT:-0}" --task-ids "$TASK_IDS" --missing-tree "${MISSING_TREE:-ask}" \
+            ${extra[@]+"${extra[@]}"} 2>&1 | tee "$OUT/run_shard.log"
           echo "task_run_seconds=$(( $(date +%s) - t0 ))" | tee -a "$OUT/timings.txt"
+
+      - name: Page-source A/B probe (same screen, baseline vs WDA setting variants)
+        if: ${{ inputs.source_probe != '' }}
+        timeout-minutes: 30
+        continue-on-error: true
+        run: |
+          t0=$(date +%s)
+          PYTHONPATH="$GITHUB_WORKSPACE" iosworld/.venv/bin/python scripts/source_probe.py --iosworld-root iosworld \
+            --udid "$SIMCTL_UDID" --device-name "$SIM_DEVICE_NAME" --platform-version "$SIM_OS" \
+            --screens "$SOURCE_PROBE" --out "$OUT/source_probe.json" 2>&1 | tee "$OUT/source_probe.log"
+          echo "source_probe_seconds=$(( $(date +%s) - t0 ))" | tee -a "$OUT/timings.txt"
 
       - name: Collect traces
         if: ${{ always() }}
@@ -419,6 +447,7 @@ jobs:
           for d in "$OUT"/shard/runs/*/; do
             find "$d" -name ui.xml | head -3 | while read -r f; do mkdir -p "$OUT/samples/$(basename "$d")"; cp "$f" "$OUT/samples/$(basename "$d")/$(echo "$f" | tr '/' '_')"; done
           done
+          python3 scripts/source_latency.py "$OUT/appium_stdout.log" --json "$OUT/source_latency.json" || true
           tail -c 4000000 "$OUT/appium.log" > "$OUT/appium_tail.log" 2>/dev/null || true
           rm -f "$OUT/appium.log"
           xcrun simctl list devices booted > "$OUT/sim_final.txt" 2>&1 || true

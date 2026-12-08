@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import io
 import json
 from pathlib import Path
@@ -332,11 +333,120 @@ class TestAgentCmd(unittest.TestCase):
         self.assertIn("No user is available", seen[1])
         self.assertIn("No user is available", seen[2])  # still there after the garbled turn
 
-    def test_missing_source_waits(self) -> None:
+    def test_missing_source_wait_mode_is_blind_wait(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
-            out = ia.agent_step({"step": 1, "observation": {}}, call_model=lambda m: ("done", {"summary": "x"}),
-                                state_dir=Path(tmp))
-        self.assertEqual(out["actions"][0]["type"], "wait")
+            out = ia.agent_step({"step": 1, "observation": {}}, call_model=lambda m: self.fail("no model call"),
+                                state_dir=Path(tmp), on_missing_tree="wait")
+        self.assertEqual(out["actions"], [{"type": "wait", "duration": 1.0}])
+
+    def test_missing_source_first_step_asks_model_like_iosworld(self) -> None:
+        seen: list = []
+
+        def model(messages):
+            seen.append(json.loads(json.dumps(messages)))
+            return ("home", {})
+
+        with tempfile.TemporaryDirectory() as tmp:
+            out = ia.agent_step({"task": {"name": "t"}, "goal": "Set an alarm", "step": 1, "observation": {}},
+                                call_model=model, state_dir=Path(tmp))
+        self.assertEqual(out["actions"], [{"type": "home"}])
+        self.assertTrue(out["tree_unavailable"])
+        self.assertEqual([m["role"] for m in seen[0]], ["system", "user"])
+        self.assertIn("Task: Set an alarm", seen[0][1]["content"])
+        self.assertIn(ia.TREE_UNAVAILABLE_TEXT, seen[0][1]["content"])
+
+    def test_missing_source_mid_task_feeds_notice_then_recovers(self) -> None:
+        """Tree times out on steps 2-3: the model gets the notice as its tool result and can go back; the real
+        tree returns on step 4. Refs from a ref-less step are rejected (no stale taps)."""
+        calls = iter([("tap", {"ref": "@e2"}), ("tap", {"ref": "@e2"}), ("back", {}), ("done", {"summary": "ok"})])
+        seen: list = []
+
+        def model(messages):
+            seen.append(json.loads(json.dumps(messages)))
+            return next(calls)
+
+        base = {"task": {"name": "clock-001", "goal": "g"}, "goal": "g", "iteration": 1}
+        srcs = [str(FIX / "clock_alarms.xml"), None, None, str(FIX / "alarm_detail_keyboard.xml")]
+        outs = []
+        with tempfile.TemporaryDirectory() as tmp:
+            for i, src in enumerate(srcs, start=1):
+                obs = {"source": src or str(Path(tmp) / "missing.xml")}
+                outs.append(ia.agent_step({**base, "step": i, "observation": obs}, call_model=model,
+                                          state_dir=Path(tmp)))
+        self.assertEqual(outs[0]["actions"][0]["value"], "add-alarm")
+        # step 2: notice delivered as the tool result of call 1; the stale @e2 tap is an AdapterError -> wait
+        self.assertEqual(seen[1][-1]["role"], "tool")
+        self.assertIn(ia.TREE_UNAVAILABLE_TEXT, seen[1][-1]["content"])
+        self.assertEqual(outs[1]["actions"], [{"type": "wait", "duration": 0.5}])
+        self.assertTrue(outs[1]["tree_unavailable"])
+        # step 3: the ref error is reported; back on a ref-less screen = edge swipe
+        self.assertIn("ERROR: Unknown ref '@e2'", seen[2][-1]["content"])
+        self.assertEqual(outs[2]["actions"], [{"type": "swipe", "direction": "right", "x": 5, "y": 500}])
+        # step 4: real tree again, no notice
+        self.assertNotIn(ia.TREE_UNAVAILABLE_TEXT, seen[3][-1]["content"])
+        self.assertIn("@e3 TextField", seen[3][-1]["content"])
+        self.assertNotIn("tree_unavailable", outs[3])
+
+    def test_missing_tree_cli_flag(self) -> None:
+        p = ia.build_parser()
+        for sub in (["agent-cmd", "--base-url", "http://x/v1", "--model", "m", "--state-dir", "s"],
+                    ["compact", "--iosworld-root", "r", "--task", "t", "--base-url", "http://x/v1", "--model", "m",
+                     "--run-dir", "d"]):
+            self.assertEqual(p.parse_args(sub).missing_tree, "ask")
+            self.assertEqual(p.parse_args(sub + ["--missing-tree", "wait"]).missing_tree, "wait")
+            with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+                p.parse_args(sub + ["--missing-tree", "skip"])
+
+
+_UPSTREAM_TIMEOUT_SHAPE = '''
+class TaskTimeout(Exception):
+    """Raised when a single task exceeds the configured timeout."""
+
+def observe():
+    try:
+        raise TaskTimeout("exceeded 420s")  # the SIGALRM handler firing during the 60 s getPageSource wait
+    except Exception as e:
+        return "swallowed: " + str(e)
+
+def run_task():
+    try:
+        return observe()
+    except TaskTimeout as exc:
+        return "task_timeout: " + str(exc)
+    except (Exception, SystemExit) as exc:
+        return "task_error: " + str(exc)
+'''
+
+
+class TestTaskTimeoutHardening(unittest.TestCase):
+    """iOSWorld's TaskTimeout(Exception) is swallowed by observe()'s `except Exception`; rebinding fixes that."""
+
+    def _agent(self):
+        import types
+
+        mod = types.ModuleType("appium_agent")
+        exec(_UPSTREAM_TIMEOUT_SHAPE, mod.__dict__)  # noqa: S102 - fixed test source
+        return mod
+
+    def test_upstream_shape_swallows_timeout(self) -> None:
+        self.assertEqual(self._agent().run_task(), "swallowed: exceeded 420s")
+
+    def test_hardened_timeout_reaches_task_timeout_path(self) -> None:
+        agent = self._agent()
+        cls = ia.harden_task_timeout(agent)
+        self.assertIs(agent.TaskTimeout, cls)
+        self.assertTrue(issubclass(cls, BaseException))
+        self.assertFalse(issubclass(cls, Exception))
+        self.assertEqual(cls.__name__, "TaskTimeout")  # mcp_agent_runner recognises it by class name
+        self.assertIn("timeout", cls.__doc__)
+        self.assertEqual(agent.run_task(), "task_timeout: exceeded 420s")
+        self.assertIs(ia.harden_task_timeout(agent), cls)  # idempotent
+
+    def test_missing_attribute_is_tolerated(self) -> None:
+        import types
+
+        cls = ia.harden_task_timeout(types.ModuleType("appium_agent"))
+        self.assertFalse(issubclass(cls, Exception))
 
 
 class TestCompactInProcess(unittest.TestCase):
@@ -347,11 +457,13 @@ class TestCompactInProcess(unittest.TestCase):
         (root / "scripts").mkdir(parents=True)
         (root / "scripts" / "appium_agent.py").write_text(
             "import sys, json, llm_action_generator as lag\n"
+            "class TaskTimeout(Exception): pass\n"
             "def main():\n"
             "    payload = {'task': {'name': 't1', 'goal': 'g'}, 'iteration': 0, 'step': 1,\n"
             "               'observation': {'source': sys.argv[sys.argv.index('--tasks') + 1]}}\n"
             "    out = lag.generate_actions_inprocess(payload, xml_agent=True, conversation=None)\n"
-            "    print('ACTIONS', json.dumps(out[0]), 'QWEN', lag.is_qwen_cu_model('qwen3.5-4b'))\n"
+            "    print('ACTIONS', json.dumps(out[0]), 'QWEN', lag.is_qwen_cu_model('qwen3.5-4b'),\n"
+            "          'TIMEOUT_IS_EXCEPTION', issubclass(TaskTimeout, Exception))\n"
             "    return 0\n"
         )
         (root / "scripts" / "llm_action_generator.py").write_text(
@@ -382,6 +494,7 @@ class TestCompactInProcess(unittest.TestCase):
             self.assertEqual(rc, 0)
             self.assertIn('"value": "add-alarm"', buf.getvalue())
             self.assertIn("QWEN False", buf.getvalue())
+            self.assertIn("TIMEOUT_IS_EXCEPTION False", buf.getvalue())
 
     def test_run_compact_rejects_non_checkout(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
