@@ -47,6 +47,11 @@ PY
 
 T0=$(date +%s)
 export HEADLESS_DEDICATED_SIMULATOR=true
+# Memory sampler: swift-frontend gets SIGKILLed on the 7 GB runner for huge SwiftUI files; keep evidence.
+{ sysctl hw.memsize hw.ncpu; } > "$OUT/mem.log" 2>&1 || true
+( while true; do { date +%T; vm_stat | head -8; ps -axo rss=,comm= | sort -rn | head -4; echo; } >> "$OUT/mem.log" 2>&1; sleep 5; done ) &
+SAMPLER=$!
+trap 'kill $SAMPLER 2>/dev/null || true' EXIT
 set +e
 PATH="$SHIM:$PATH" python3 "$HERE/bootstrap_apps.py" --iosworld-root "$ROOT" --log "$OUT/build.log" -- \
   --repos "$BOOT/repos.shard.txt" --no-open-simulator --no-env-file > /dev/null

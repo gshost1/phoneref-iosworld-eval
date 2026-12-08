@@ -27,14 +27,12 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { id: base, args: "" }
-          - { id: legacy-driver, args: "SWIFT_USE_INTEGRATED_DRIVER=NO" }
-          - { id: wholemodule, args: "SWIFT_COMPILATION_MODE=wholemodule" }
-          - { id: no-debug-dylib, args: "ENABLE_DEBUG_DYLIB=NO ENABLE_PREVIEWS=NO" }
-          - { id: no-explicit-modules, args: "SWIFT_ENABLE_EXPLICIT_MODULES=NO COMPILATION_CACHE_ENABLE_CACHING=NO" }
-          - { id: deploy-17, args: "IPHONEOS_DEPLOYMENT_TARGET=17.0" }
-          - { id: jobs-1, args: "-jobs 1" }
-          - { id: no-index, args: "COMPILER_INDEX_STORE_ENABLE=NO SWIFT_INDEX_STORE_ENABLE=NO" }
+          - { id: base, args: "", pre: "" }
+          - { id: gnone, args: "OTHER_SWIFT_FLAGS=-gnone", pre: "" }
+          - { id: gnone-notestability, args: "OTHER_SWIFT_FLAGS=-gnone ENABLE_TESTABILITY=NO", pre: "" }
+          - { id: free-memory, args: "", pre: "free" }
+          - { id: free-memory-gnone, args: "OTHER_SWIFT_FLAGS=-gnone ENABLE_TESTABILITY=NO", pre: "free" }
+          - { id: no-reflection, args: "OTHER_SWIFT_FLAGS=-Xfrontend -disable-reflection-metadata", pre: "free" }
     steps:
       - uses: actions/checkout@v4
       - name: Checkout iOSWorld (pinned)
@@ -43,6 +41,13 @@ jobs:
           repository: ${{ env.IOSWORLD_REPO }}
           ref: ${{ env.IOSWORLD_SHA }}
           path: iosworld
+      - name: Free memory (stop simulator services, purge)
+        if: ${{ matrix.pre == 'free' }}
+        run: |
+          xcrun simctl shutdown all || true
+          killall -9 Simulator com.apple.CoreSimulator.CoreSimulatorService 2>/dev/null || true
+          sudo purge || true
+          vm_stat | head -8
       - name: Build ${{ inputs.app }} with variant ${{ matrix.id }}
         env:
           APP: ${{ inputs.app }}
@@ -51,6 +56,10 @@ jobs:
           case "$APP" in *[!A-Za-z0-9_-]*) echo "bad app name"; exit 1 ;; esac
           export APP_BUILD_ARGS="$(python3 -c 'import json,os; print(json.dumps({os.environ["APP"]: os.environ["VARIANT_ARGS"]} if os.environ["VARIANT_ARGS"] else {}))')"
           scripts/build_shard.sh iosworld "$APP" "$RUNNER_TEMP/out" "diag-${{ matrix.id }}"
-      - name: Show the xcodebuild error
-        if: ${{ failure() }}
-        run: grep -n "error:\|BUILD FAILED\|BUILD SUCCEEDED" "$RUNNER_TEMP/out/build.log" | cut -c1-300 | head -20
+      - name: Show the xcodebuild error and memory
+        if: ${{ always() }}
+        run: |
+          grep -n "error:\|BUILD FAILED\|BUILD SUCCEEDED" "$RUNNER_TEMP/out/build.log" | cut -c1-300 | head -10 || true
+          head -3 "$RUNNER_TEMP/out/mem.log" || true
+          echo "--- crash reports"; ls -la ~/Library/Logs/DiagnosticReports 2>/dev/null | tail -5 || true
+          echo "--- last memory samples"; tail -30 "$RUNNER_TEMP/out/mem.log" || true
