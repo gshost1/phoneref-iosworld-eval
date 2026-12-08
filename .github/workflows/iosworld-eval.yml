@@ -70,6 +70,11 @@ on:
         required: false
         default: "iosworld-apps-v1-c59287b6ec9a-xcode26"
         type: string
+      wda_key_suffix:
+        description: "Suffix of the prebuilt-WDA cache key (must match the key_suffix given to build-wda; empty = default)"
+        required: false
+        default: ""
+        type: string
       cold_fallback:
         description: "If the apps cache misses, rebuild all 26 apps from source (~55 min) instead of failing"
         required: false
@@ -172,6 +177,7 @@ jobs:
       KEEP_SHOTS: ${{ inputs.keep_screenshots }}
       APPS_CACHE_KEY: ${{ inputs.apps_cache_key }}
       COLD_FALLBACK: ${{ inputs.cold_fallback }}
+      WDA_KEY_SUFFIX: ${{ inputs.wda_key_suffix }}
       # Secrets are only ever read from env by name; never put them on a command line or echo them.
       IOSWORLD_API_KEY: ${{ secrets.IOSWORLD_API_KEY }}
       IOSWORLD_BASE_URL: ${{ secrets.IOSWORLD_BASE_URL }}
@@ -236,6 +242,27 @@ jobs:
           appium --version | tee -a "$OUT/env_info.txt"
           appium driver list --installed 2>&1 | tee -a "$OUT/env_info.txt"
 
+      - name: Compute prebuilt-WDA cache key
+        id: wdakey
+        run: |
+          case "$WDA_KEY_SUFFIX" in *[!A-Za-z0-9._-]*) echo "::error::wda_key_suffix must match [A-Za-z0-9._-]*"; exit 1 ;; esac
+          key="$(scripts/wda_cache_key.sh iosworld "$IOSWORLD_SHA" "$WDA_KEY_SUFFIX")"
+          echo "key=$key" >> "$GITHUB_OUTPUT"
+          echo "wda cache key: $key" | tee -a "$OUT/timings.txt"
+
+      - name: Restore prebuilt WebDriverAgent (DerivedData)
+        id: wda
+        uses: actions/cache/restore@v4
+        with:
+          path: wda-dd
+          key: ${{ steps.wdakey.outputs.key }}
+
+      - name: Require the prebuilt WDA cache (run build-wda first)
+        if: ${{ steps.wda.outputs.cache-hit != 'true' }}
+        run: |
+          echo "::error::WDA cache '${{ steps.wdakey.outputs.key }}' not found. Run the build-wda workflow on this ref (or main) first; compiling WDA on the shard takes ~17 min."
+          exit 1
+
       - name: Restore prebuilt apps (26 .app bundles + applesimutils)
         id: apps
         uses: actions/cache/restore@v4
@@ -296,6 +323,13 @@ jobs:
           jq -r 'to_entries[] | "\(.key) \(.value.bundle_id)"' iosworld/iphone/bootstrap/.app_manifest.json | tee "$OUT/installed_apps.txt"
           echo "manifest apps: $(jq length iosworld/iphone/bootstrap/.app_manifest.json)" | tee -a "$OUT/timings.txt"
 
+      - name: Wait until the simulator has finished booting (after the daemon restarts)
+        timeout-minutes: 8
+        run: |
+          t0=$(date +%s)
+          xcrun simctl bootstatus "$SIMCTL_UDID" -b 2>&1 | tail -n 5
+          echo "bootstatus_seconds=$(( $(date +%s) - t0 ))" | tee -a "$OUT/timings.txt"
+
       - name: Start local mock model server
         if: ${{ inputs.base_url == 'mock' }}
         run: |
@@ -306,7 +340,14 @@ jobs:
       - name: Start Appium (from the iOSWorld checkout, where xcuitest is installed)
         working-directory: iosworld
         run: |
-          nohup appium --port 4723 --log "$OUT/appium.log" > "$OUT/appium_stdout.log" 2>&1 &
+          # Make EVERY session (not just the warm-up) use the prebuilt WDA, so a WDA restart never recompiles it.
+          dc=()
+          if appium server --help 2>&1 | grep -q -- "--default-capabilities"; then
+            dc=(--default-capabilities "{\"appium:usePrebuiltWDA\":true,\"appium:derivedDataPath\":\"$GITHUB_WORKSPACE/wda-dd\"}")
+          else
+            echo "::warning::appium has no --default-capabilities; only the warm-up session uses the prebuilt WDA"
+          fi
+          nohup appium --port 4723 --log "$OUT/appium.log" ${dc[@]+"${dc[@]}"} > "$OUT/appium_stdout.log" 2>&1 &
           for i in $(seq 1 60); do
             curl -fsS http://127.0.0.1:4723/status >/dev/null 2>&1 && { echo "appium ready after ${i}s"; break; }
             sleep 1
@@ -317,12 +358,14 @@ jobs:
           appium driver list --installed 2>&1 | tee "$OUT/appium_extensions.json" | grep -qi xcuitest \
             || { echo "::error::Appium has no xcuitest driver installed"; exit 1; }
 
-      - name: Warm up WebDriverAgent (cold build exceeds Appium's default 60s launch timeout)
-        timeout-minutes: 30
+      - name: Start prebuilt WebDriverAgent and leave it running on :8100 (no compile)
+        timeout-minutes: 10
         run: |
+          set -o pipefail
           t0=$(date +%s)
           iosworld/.venv/bin/python scripts/warm_wda.py --udid "$SIMCTL_UDID" --device-name "$SIM_DEVICE_NAME" \
-            --platform-version "$SIM_OS" 2>&1 | tee "$OUT/warm_wda.log"
+            --platform-version "$SIM_OS" --derived-data "$GITHUB_WORKSPACE/wda-dd" --launch-timeout-ms 180000 \
+            --attempts 2 --require-alive 2>&1 | tee "$OUT/warm_wda.log"
           echo "wda_warm_seconds=$(( $(date +%s) - t0 ))" | tee -a "$OUT/timings.txt"
 
       - name: Native mode needs iOSWorld's dotenv to point at our endpoint
@@ -340,6 +383,7 @@ jobs:
 
       - name: Run this shard's tasks
         run: |
+          set -o pipefail
           t0=$(date +%s)
           extra=()
           [ "$EVALUATE" = "true" ] && extra+=(--evaluate)
@@ -348,7 +392,7 @@ jobs:
           [ -n "$EXTRA_BODY" ] && extra+=(--extra-body "$EXTRA_BODY")
           PYTHONPATH="$GITHUB_WORKSPACE" python3 scripts/run_shard.py \
             --iosworld-root iosworld --python "$GITHUB_WORKSPACE/iosworld/.venv/bin/python" \
-            --out "$OUT/shard" --model-label "$MODEL_LABEL" --base-url "$BASE_URL" --model-name "$MODEL_NAME" \
+            --udid "$SIMCTL_UDID" --out "$OUT/shard" --model-label "$MODEL_LABEL" --base-url "$BASE_URL" --model-name "$MODEL_NAME" \
             --mode "$MODE" --max-steps "${MAX_STEPS:-35}" --shard-index "$SHARD_INDEX" --shard-count "$SHARD_COUNT" \
             --task-limit "${TASK_LIMIT:-0}" --task-ids "$TASK_IDS" ${extra[@]+"${extra[@]}"} 2>&1 | tee "$OUT/run_shard.log"
           echo "task_run_seconds=$(( $(date +%s) - t0 ))" | tee -a "$OUT/timings.txt"

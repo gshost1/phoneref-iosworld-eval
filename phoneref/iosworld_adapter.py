@@ -627,7 +627,7 @@ def make_inprocess_generator(
 
 def compact_appium_args(
     *, tasks_file: str, run_dir: str, udid: str, app_manifest: str, device_name: str = "iPhone 17 Pro",
-    platform_version: str = "", max_steps: int = 50, task_timeout: int = 360, evaluate: bool = False,
+    platform_version: str = "", max_steps: int = 50, task_timeout: int = 360, evaluate: bool = False, no_reinstall: bool = False,
 ) -> list[str]:
     """argv for appium_agent.main(), mirroring scripts/run_task_by_id.sh plus --xml-agent (needed for rects)."""
     args = [
@@ -640,6 +640,8 @@ def compact_appium_args(
         args += ["--platform-version", platform_version]
     if evaluate:
         args.append("--evaluate")
+    if no_reinstall:  # caller (run_shard) resets only the changed apps between tasks; keys are still injected
+        args.append("--no-reinstall")
     return args
 
 
@@ -796,6 +798,7 @@ def _cmd_compact(ns: argparse.Namespace) -> int:
         device_name=ns.device_name or os.environ.get("DEVICE_NAME", "iPhone 17 Pro"),
         platform_version=ns.platform_version or os.environ.get("PLATFORM_VERSION", ""),
         max_steps=ns.max_steps, task_timeout=ns.task_timeout, evaluate=ns.evaluate,
+        no_reinstall=ns.no_reinstall,
     )
     state_dir = Path(ns.state_dir) if ns.state_dir else run_dir / "phoneref_state"
     print(f"appium_agent.py {' '.join(shlex.quote(a) for a in argv)}")
@@ -864,6 +867,8 @@ def build_parser() -> argparse.ArgumentParser:
     m.add_argument("--max-steps", type=int, default=50)
     m.add_argument("--task-timeout", type=int, default=360)
     m.add_argument("--evaluate", action="store_true", help="run iOSWorld's rubric judge (needs its judge key)")
+    m.add_argument("--no-reinstall", action="store_true",
+                   help="skip iOSWorld's per-task wipe+reseed of all 26 apps (run_shard resets only changed apps)")
     m.add_argument("--temperature", type=float, default=0.0)
     m.add_argument("--seed", type=int, default=None)
     m.add_argument("--timeout", type=float, default=120.0)
