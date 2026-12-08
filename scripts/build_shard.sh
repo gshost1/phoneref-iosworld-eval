@@ -48,8 +48,8 @@ PY
 T0=$(date +%s)
 export HEADLESS_DEDICATED_SIMULATOR=true
 # Memory sampler: swift-frontend gets SIGKILLed on the 7 GB runner for huge SwiftUI files; keep evidence.
-{ sysctl hw.memsize hw.ncpu; } > "$OUT/mem.log" 2>&1 || true
-( while true; do { date +%T; vm_stat | head -8; ps -axo rss=,comm= | sort -rn | head -4; echo; } >> "$OUT/mem.log" 2>&1; sleep 5; done ) &
+{ sysctl hw.memsize hw.ncpu; df -h / | tail -1; } > "$OUT/mem.log" 2>&1 || true
+( while true; do { date +%T; vm_stat | sed -n '2,4p;7p'; sysctl -n vm.swapusage; ps -axo rss=,vsz=,etime=,comm= | sort -rn | head -3 | cut -c1-150; echo; } >> "$OUT/mem.log" 2>&1; sleep 2; done ) &
 SAMPLER=$!
 trap 'kill $SAMPLER 2>/dev/null || true' EXIT
 set +e

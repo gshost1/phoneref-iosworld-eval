@@ -28,11 +28,8 @@ jobs:
       matrix:
         include:
           - { id: base, args: "", pre: "" }
-          - { id: gnone, args: "OTHER_SWIFT_FLAGS=-gnone", pre: "" }
-          - { id: gnone-notestability, args: "OTHER_SWIFT_FLAGS=-gnone ENABLE_TESTABILITY=NO", pre: "" }
-          - { id: free-memory, args: "", pre: "free" }
-          - { id: free-memory-gnone, args: "OTHER_SWIFT_FLAGS=-gnone ENABLE_TESTABILITY=NO", pre: "free" }
-          - { id: no-reflection, args: "OTHER_SWIFT_FLAGS=-Xfrontend -disable-reflection-metadata", pre: "free" }
+          - { id: solver-threshold, args: "OTHER_SWIFT_FLAGS=-Xfrontend -solver-memory-threshold -Xfrontend 600000000", pre: "free" }
+          - { id: time-bodies, args: "OTHER_SWIFT_FLAGS=-Xfrontend -debug-time-function-bodies -Xfrontend -warn-long-function-bodies=2000", pre: "free" }
     steps:
       - uses: actions/checkout@v4
       - name: Checkout iOSWorld (pinned)
@@ -63,3 +60,12 @@ jobs:
           head -3 "$RUNNER_TEMP/out/mem.log" || true
           echo "--- crash reports"; ls -la ~/Library/Logs/DiagnosticReports 2>/dev/null | tail -5 || true
           echo "--- last memory samples"; tail -30 "$RUNNER_TEMP/out/mem.log" || true
+      - name: Upload build log and memory samples
+        if: ${{ always() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: diag-${{ matrix.id }}
+          path: |
+            ${{ runner.temp }}/out/build.log
+            ${{ runner.temp }}/out/mem.log
+          retention-days: 3
