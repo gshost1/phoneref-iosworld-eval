@@ -313,8 +313,9 @@ jobs:
           done
           curl -fsS http://127.0.0.1:4723/status
           # Fail fast (a missing driver otherwise burns ~8 min of connect retries per task).
-          curl -fsS http://127.0.0.1:4723/appium/extensions | tee "$OUT/appium_extensions.json" | grep -qi xcuitest \
-            || { echo "::error::Appium server has no xcuitest driver"; exit 1; }
+          # (Appium 3 has no /appium/extensions route, so ask the CLI for the installed drivers instead.)
+          appium driver list --installed 2>&1 | tee "$OUT/appium_extensions.json" | grep -qi xcuitest \
+            || { echo "::error::Appium has no xcuitest driver installed"; exit 1; }
 
       - name: Warm up WebDriverAgent (cold build exceeds Appium's default 60s launch timeout)
         timeout-minutes: 30
