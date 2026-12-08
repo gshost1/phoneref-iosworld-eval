@@ -50,6 +50,31 @@ on:
         required: false
         default: false
         type: boolean
+      reasoning_effort:
+        description: "compact mode: sent as chat_template_kwargs.reasoning_effort (e.g. none). Empty = not sent"
+        required: false
+        default: ""
+        type: string
+      extra_body:
+        description: 'compact mode: JSON object merged into every request, e.g. {"chat_template_kwargs":{"enable_thinking":false}}'
+        required: false
+        default: ""
+        type: string
+      keep_screenshots:
+        description: "Keep screenshots in the traces tarball (for offline rubric judging)"
+        required: false
+        default: true
+        type: boolean
+      apps_cache_key:
+        description: "Actions cache key written by build-iosworld-apps (26 prebuilt .app bundles)"
+        required: false
+        default: "iosworld-apps-v1-c59287b6ec9a-xcode26"
+        type: string
+      cold_fallback:
+        description: "If the apps cache misses, rebuild all 26 apps from source (~55 min) instead of failing"
+        required: false
+        default: false
+        type: boolean
 
 permissions:
   contents: read
@@ -76,6 +101,9 @@ jobs:
           IN_BASE_URL: ${{ inputs.base_url }}
           IN_TASK_LIMIT: ${{ inputs.task_limit }}
           IN_MAX_STEPS: ${{ inputs.max_steps }}
+          IN_REASONING: ${{ inputs.reasoning_effort }}
+          IN_EXTRA_BODY: ${{ inputs.extra_body }}
+          IN_CACHE_KEY: ${{ inputs.apps_cache_key }}
         run: |
           python3 - <<'PY'
           import json, os, re, sys
@@ -94,6 +122,25 @@ jobs:
               v = os.environ[k].strip() or "0"
               if not v.isdigit():
                   sys.exit(f"error: {k} must be an integer")
+          if not re.fullmatch(r"[A-Za-z0-9._-]{0,20}", os.environ["IN_REASONING"].strip()):
+              sys.exit("error: reasoning_effort must match [A-Za-z0-9._-]{0,20}")
+          if not re.fullmatch(r"[A-Za-z0-9._-]{1,200}", os.environ["IN_CACHE_KEY"].strip()):
+              sys.exit("error: apps_cache_key must match [A-Za-z0-9._-]{1,200}")
+          raw = os.environ["IN_EXTRA_BODY"].strip()
+          if raw:
+              try:
+                  eb = json.loads(raw)
+              except ValueError as e:
+                  sys.exit(f"error: extra_body is not valid JSON: {e}")
+              if not isinstance(eb, dict):
+                  sys.exit("error: extra_body must be a JSON object")
+              prot = {"model", "messages", "tools", "tool_choice", "temperature", "seed", "max_tokens"} & set(eb)
+              if prot:
+                  sys.exit(f"error: extra_body may not set {sorted(prot)}")
+              if os.environ["IN_MODE"] == "native":
+                  sys.exit("error: extra_body/reasoning_effort only apply to mode=compact")
+          if os.environ["IN_REASONING"].strip() and os.environ["IN_MODE"] == "native":
+              sys.exit("error: extra_body/reasoning_effort only apply to mode=compact")
           n = int(os.environ["IN_SHARDS"])
           if not 1 <= n <= 5:
               sys.exit("error: shards must be 1..5")
@@ -120,6 +167,11 @@ jobs:
       MODE: ${{ inputs.mode }}
       MAX_STEPS: ${{ inputs.max_steps }}
       EVALUATE: ${{ inputs.evaluate }}
+      REASONING_EFFORT: ${{ inputs.reasoning_effort }}
+      EXTRA_BODY: ${{ inputs.extra_body }}
+      KEEP_SHOTS: ${{ inputs.keep_screenshots }}
+      APPS_CACHE_KEY: ${{ inputs.apps_cache_key }}
+      COLD_FALLBACK: ${{ inputs.cold_fallback }}
       # Secrets are only ever read from env by name; never put them on a command line or echo them.
       IOSWORLD_API_KEY: ${{ secrets.IOSWORLD_API_KEY }}
       IOSWORLD_BASE_URL: ${{ secrets.IOSWORLD_BASE_URL }}
@@ -171,7 +223,8 @@ jobs:
           if [ "$EVALUATE" = "true" ] && [ -z "$OPENAI_API_KEY" ]; then
             echo "error: evaluate=true but repo secret OPENAI_API_KEY is empty"; exit 1
           fi
-          if [ "$BASE_URL_INPUT" != "mock" ]; then echo "API_KEY_ENV=IOSWORLD_API_KEY" >> "$GITHUB_ENV"; else echo "API_KEY_ENV=" >> "$GITHUB_ENV"; fi
+          # Pass the *name* of the env var only, and only when the secret is set. Never echoed.
+          if [ -n "$IOSWORLD_API_KEY" ] && [ "$BASE_URL_INPUT" != "mock" ]; then echo "API_KEY_ENV=IOSWORLD_API_KEY" >> "$GITHUB_ENV"; else echo "API_KEY_ENV=" >> "$GITHUB_ENV"; fi
 
       - name: Setup iOSWorld (Appium 3 + xcuitest)
         id: setup
@@ -183,39 +236,65 @@ jobs:
           appium --version | tee -a "$OUT/env_info.txt"
           appium driver list --installed 2>&1 | tee -a "$OUT/env_info.txt"
 
-      - name: Select and boot iOS 26 simulator
+      - name: Restore prebuilt apps (26 .app bundles + applesimutils)
+        id: apps
+        uses: actions/cache/restore@v4
+        with:
+          path: prebuilt
+          key: ${{ inputs.apps_cache_key }}
+
+      - name: Require the prebuilt apps cache (run build-iosworld-apps first)
+        if: ${{ steps.apps.outputs.cache-hit != 'true' && inputs.cold_fallback != true }}
+        run: |
+          echo "::error::apps cache '$APPS_CACHE_KEY' not found. Run the build-iosworld-apps workflow on this ref (or main), or set cold_fallback=true."
+          exit 1
+
+      - name: Select iOS 26 simulator
         run: |
           python3 scripts/select_simulator.py | tee "$OUT/sim_select.txt" >> "$GITHUB_ENV"
-          SIM_UDID=$(sed -n 's/^SIM_UDID=//p' "$OUT/sim_select.txt")
-          SIM_DEVICE_NAME=$(sed -n 's/^SIM_DEVICE_NAME=//p' "$OUT/sim_select.txt")
-          SIM_RUNTIME=$(sed -n 's/^SIM_RUNTIME=//p' "$OUT/sim_select.txt")
-          echo "Using $SIM_DEVICE_NAME ($SIM_UDID) on $SIM_RUNTIME"
-          xcrun simctl boot "$SIM_UDID" 2>/dev/null || true
-          xcrun simctl bootstatus "$SIM_UDID" -b
-          xcrun simctl list devices booted
+          cat "$OUT/sim_select.txt"
 
-      - name: Cache Xcode build products for the 26 apps
-        uses: actions/cache@v4
-        with:
-          path: iosworld/iphone/bootstrap/.derived_data
-          key: dd-v1-${{ env.IOSWORLD_SHA }}-${{ runner.arch }}-${{ github.run_id }}
-          restore-keys: |
-            dd-v1-${{ env.IOSWORLD_SHA }}-${{ runner.arch }}-
+      - name: Fast bootstrap - install 26 prebuilt apps (cache hit)
+        if: ${{ steps.apps.outputs.cache-hit == 'true' }}
+        run: |
+          t0=$(date +%s)
+          mkdir -p prebuilt/pack
+          tar -xzf prebuilt/iosworld-apps.tar.gz -C prebuilt/pack
+          if [ -f prebuilt/applesimutils.tar.gz ]; then
+            prefix="$(brew --prefix)"
+            tar -C "$prefix" -xzf prebuilt/applesimutils.tar.gz
+            export PATH="$prefix/bin:$PATH"
+            applesimutils --version || echo "::warning::prebuilt applesimutils did not run; falling back to brew"
+          fi
+          echo "extract_seconds=$(( $(date +%s) - t0 ))" | tee -a "$OUT/timings.txt"
+          t1=$(date +%s)
+          set -o pipefail
+          scripts/fast_bootstrap.sh iosworld prebuilt/pack "$SIM_DEVICE_NAME" "$SIM_OS" 2>&1 | tee "$OUT/bootstrap.log"
+          echo "bootstrap_seconds=$(( $(date +%s) - t1 ))" | tee -a "$OUT/timings.txt"
+          grep -E "Success: [0-9]+ \| Failed: [0-9]+" "$OUT/bootstrap.log" | tail -1 | tee "$OUT/bootstrap_summary.txt"
+          . iosworld/iphone/bootstrap/.last_bootstrap_state.env
+          echo "SIMCTL_UDID=$BOOTSTRAP_SIMCTL_UDID" >> "$GITHUB_ENV"
 
-      - name: Bootstrap the 26 SwiftUI apps
+      - name: Cold bootstrap - build all 26 apps from source (cache miss, cold_fallback only)
+        if: ${{ steps.apps.outputs.cache-hit != 'true' && inputs.cold_fallback == true }}
         timeout-minutes: 70
         run: |
           t0=$(date +%s)
           set -o pipefail
+          xcrun simctl boot "$SIM_UDID" 2>/dev/null || true
           python3 scripts/bootstrap_apps.py --iosworld-root iosworld --log "$OUT/bootstrap.log" -- \
             --device "$SIM_DEVICE_NAME" --os "$SIM_OS" --no-open-simulator --no-env-file > /dev/null || true
           echo "bootstrap_seconds=$(( $(date +%s) - t0 ))" | tee -a "$OUT/timings.txt"
           grep -E "Success: [0-9]+ \| Failed: [0-9]+" "$OUT/bootstrap.log" | tail -1 | tee "$OUT/bootstrap_summary.txt"
-          tail -3 "$OUT/bootstrap.log"
           grep -qE "Failed: 0" "$OUT/bootstrap_summary.txt" || { echo "::error::bootstrap reported failed apps"; exit 1; }
-          # bootstrap may have re-selected the device: use whatever it actually installed onto
           . iosworld/iphone/bootstrap/.last_bootstrap_state.env
           echo "SIMCTL_UDID=$BOOTSTRAP_SIMCTL_UDID" >> "$GITHUB_ENV"
+
+      - name: Booted simulator and installed apps
+        run: |
+          xcrun simctl list devices booted | tee "$OUT/sim_booted.txt"
+          jq -r 'to_entries[] | "\(.key) \(.value.bundle_id)"' iosworld/iphone/bootstrap/.app_manifest.json | tee "$OUT/installed_apps.txt"
+          echo "manifest apps: $(jq length iosworld/iphone/bootstrap/.app_manifest.json)" | tee -a "$OUT/timings.txt"
 
       - name: Start local mock model server
         if: ${{ inputs.base_url == 'mock' }}
@@ -252,19 +331,22 @@ jobs:
           extra=()
           [ "$EVALUATE" = "true" ] && extra+=(--evaluate)
           [ -n "$API_KEY_ENV" ] && extra+=(--api-key-env "$API_KEY_ENV")
+          [ -n "$REASONING_EFFORT" ] && extra+=(--reasoning-effort "$REASONING_EFFORT")
+          [ -n "$EXTRA_BODY" ] && extra+=(--extra-body "$EXTRA_BODY")
           PYTHONPATH="$GITHUB_WORKSPACE" python3 scripts/run_shard.py \
             --iosworld-root iosworld --python "$GITHUB_WORKSPACE/iosworld/.venv/bin/python" \
             --out "$OUT/shard" --model-label "$MODEL_LABEL" --base-url "$BASE_URL" --model-name "$MODEL_NAME" \
             --mode "$MODE" --max-steps "${MAX_STEPS:-35}" --shard-index "$SHARD_INDEX" --shard-count "$SHARD_COUNT" \
-            --task-limit "${TASK_LIMIT:-0}" --task-ids "$TASK_IDS" "${extra[@]}" 2>&1 | tee "$OUT/run_shard.log"
+            --task-limit "${TASK_LIMIT:-0}" --task-ids "$TASK_IDS" ${extra[@]+"${extra[@]}"} 2>&1 | tee "$OUT/run_shard.log"
           echo "task_run_seconds=$(( $(date +%s) - t0 ))" | tee -a "$OUT/timings.txt"
 
       - name: Collect traces
         if: ${{ always() }}
         run: |
           mkdir -p "$OUT/shard/runs"
+          shots=(); [ "$KEEP_SHOTS" = "true" ] && shots=(--screenshots)
           PYTHONPATH="$GITHUB_WORKSPACE" python3 -m phoneref.iosworld_adapter collect "$OUT/shard/runs" \
-            --out "$OUT/traces-shard${SHARD_INDEX}.tar.gz" || true
+            --out "$OUT/traces-shard${SHARD_INDEX}.tar.gz" ${shots[@]+"${shots[@]}"} || true
           # Keep one real ui.xml + screenshot-free trace dir uncompressed for quick inspection.
           for d in "$OUT"/shard/runs/*/; do
             find "$d" -name ui.xml | head -3 | while read -r f; do mkdir -p "$OUT/samples/$(basename "$d")"; cp "$f" "$OUT/samples/$(basename "$d")/$(echo "$f" | tr '/' '_')"; done

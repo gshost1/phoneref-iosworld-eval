@@ -12,6 +12,7 @@ from __future__ import annotations
 import argparse
 import json
 import re
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -59,7 +60,18 @@ def main() -> int:
                  if ln.split("|", 1)[0].strip() in failed_apps]
         retry_list = boot / "repos.retry.txt"
         retry_list.write_text("\n".join(repos) + "\n", encoding="utf-8")
-        rc2, out2 = run([script, "--repos", str(retry_list), "--no-clear-simulator", *extra], log, root)
+        # A transient swift-driver failure can leave a half-written DerivedData dir behind: rebuild from scratch.
+        for app in failed_apps:
+            shutil.rmtree(boot / ".derived_data" / app.replace(" ", "_").replace("/", "_"), ignore_errors=True)
+        passthrough, skip = [], False
+        for a in extra:  # drop a caller-supplied `--repos <file>`: the retry list must win
+            if skip:
+                skip = False
+            elif a == "--repos":
+                skip = True
+            else:
+                passthrough.append(a)
+        rc2, out2 = run([script, "--repos", str(retry_list), "--no-clear-simulator", *passthrough], log, root)
         second = json.loads(manifest.read_text(encoding="utf-8")) if manifest.exists() else {}
         manifest.write_text(json.dumps({**first, **second}, indent=2), encoding="utf-8")
         still = sorted(set(FAILED_RE.findall(out2)))

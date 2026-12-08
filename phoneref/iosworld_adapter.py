@@ -555,11 +555,24 @@ def agent_step(
 
 
 def make_model_caller(base_url: str, model: str, *, api_key_env: str | None = None, temperature: float = 0.0,
-                      timeout: float = 120.0, seed: int | None = None) -> Any:
-    """OpenAI-compatible chat-completions caller using phoneref's tool schema and parser."""
+                      timeout: float = 120.0, seed: int | None = None, reasoning_effort: str | None = None,
+                      extra_body: dict[str, Any] | None = None) -> Any:
+    """OpenAI-compatible chat-completions caller using phoneref's tool schema and parser.
+
+    `reasoning_effort` is sent as `chat_template_kwargs.reasoning_effort` (same as phoneref.chat / bench.py: servers
+    forward it to the chat template). `extra_body` is merged like `chat.merge_extra_body`: core fields (model,
+    messages, tools, tool_choice, temperature, seed, max_tokens) can't be overridden and `chat_template_kwargs` is
+    merged key by key. Both are validated here, before any request is made.
+    """
     from phoneref import chat
 
     url = base_url.rstrip("/") + "/chat/completions"
+    try:
+        chat.merge_extra_body({}, dict(extra_body or {}))  # validate early (raises ValueError on protected keys)
+    except ValueError as exc:
+        raise AdapterError(str(exc)) from exc
+    extra = dict(extra_body or {})
+    effort = (reasoning_effort or "").strip() or None
 
     def call(messages: list[dict[str, Any]]) -> tuple[str, dict[str, Any]]:
         body: dict[str, Any] = {
@@ -568,6 +581,9 @@ def make_model_caller(base_url: str, model: str, *, api_key_env: str | None = No
         }
         if seed is not None:
             body["seed"] = seed
+        if effort:
+            body["chat_template_kwargs"] = {"reasoning_effort": effort}
+        body = chat.merge_extra_body(body, extra)
         headers = {"Content-Type": "application/json"}
         key = os.environ.get(api_key_env, "") if api_key_env else ""
         if key:
@@ -713,6 +729,25 @@ def collect_results(run_dir: str | os.PathLike[str], out_tar: str | os.PathLike[
 # --------------------------------------------------------------------------------------------------
 
 
+def _caller_from_ns(ns: argparse.Namespace) -> Any:
+    from phoneref import chat
+
+    try:
+        extra = chat.parse_extra_body(ns.extra_body)
+    except ValueError as exc:  # includes json.JSONDecodeError
+        raise AdapterError(f"--extra-body: {exc}") from exc
+    return make_model_caller(ns.base_url, ns.model, api_key_env=ns.api_key_env, temperature=ns.temperature,
+                             timeout=ns.timeout, seed=ns.seed, reasoning_effort=ns.reasoning_effort, extra_body=extra)
+
+
+def _add_model_flags(p: argparse.ArgumentParser) -> None:
+    p.add_argument("--reasoning-effort", default="",
+                   help="sent as chat_template_kwargs.reasoning_effort (e.g. none); default: not sent")
+    p.add_argument("--extra-body", default="",
+                   help='JSON object merged into every request, e.g. \'{"chat_template_kwargs":{"enable_thinking":false}}\'; '
+                        "core fields (model/messages/tools/...) are protected")
+
+
 def _cmd_convert_xml(ns: argparse.Namespace) -> int:
     screen = build_screen_from_file(ns.xml, include_hidden=ns.include_hidden)
     print(screen.text)
@@ -724,8 +759,7 @@ def _cmd_agent_cmd(ns: argparse.Namespace) -> int:
     if not raw.strip():
         raise SystemExit("agent-cmd: no JSON payload on stdin")
     payload = json.loads(raw)
-    caller = make_model_caller(ns.base_url, ns.model, api_key_env=ns.api_key_env, temperature=ns.temperature,
-                               timeout=ns.timeout, seed=ns.seed)
+    caller = _caller_from_ns(ns)
     out = agent_step(payload, call_model=caller, state_dir=Path(ns.state_dir),
                      manifest=load_manifest(ns.app_manifest), prefer_ids=not ns.no_ids)
     sys.stdout.write(json.dumps(out) + "\n")
@@ -766,10 +800,9 @@ def _cmd_compact(ns: argparse.Namespace) -> int:
     state_dir = Path(ns.state_dir) if ns.state_dir else run_dir / "phoneref_state"
     print(f"appium_agent.py {' '.join(shlex.quote(a) for a in argv)}")
     print(f"endpoint={ns.base_url} model={ns.model} state_dir={state_dir}")
+    caller = _caller_from_ns(ns)  # validates --extra-body even for --print-only
     if ns.print_only:
         return 0
-    caller = make_model_caller(ns.base_url, ns.model, api_key_env=ns.api_key_env, temperature=ns.temperature,
-                               timeout=ns.timeout, seed=ns.seed)
     gen = make_inprocess_generator(caller, state_dir, manifest=load_manifest(manifest_path), prefer_ids=not ns.no_ids)
     return run_compact(root, argv, gen)
 
@@ -799,6 +832,7 @@ def build_parser() -> argparse.ArgumentParser:
     a.add_argument("--seed", type=int, default=None)
     a.add_argument("--timeout", type=float, default=120.0)
     a.add_argument("--no-ids", action="store_true", help="always tap_xy instead of accessibility ids")
+    _add_model_flags(a)
     a.set_defaults(fn=_cmd_agent_cmd)
 
     n = sub.add_parser("native", help="env + command for iOSWorld's own --xml-agent --xml-no-screenshot agent")
@@ -835,6 +869,7 @@ def build_parser() -> argparse.ArgumentParser:
     m.add_argument("--timeout", type=float, default=120.0)
     m.add_argument("--no-ids", action="store_true")
     m.add_argument("--print-only", action="store_true")
+    _add_model_flags(m)
     m.set_defaults(fn=_cmd_compact)
 
     k = sub.add_parser("collect", help="tar.gz an iOSWorld results dir (no screenshots by default)")

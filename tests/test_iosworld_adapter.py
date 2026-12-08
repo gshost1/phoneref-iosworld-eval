@@ -485,5 +485,87 @@ class TestCollectAndCli(unittest.TestCase):
         self.assertEqual(ia.main(["native", "--iosworld-root", "/x", "--base-url", "http://h/v1", "--model", "qwen3.5-4b"]), 2)
 
 
+class TestReasoningFlags(unittest.TestCase):
+    """--reasoning-effort / --extra-body reach the /chat/completions body (same convention as phoneref.chat)."""
+
+    RESP = {"choices": [{"finish_reason": "tool_calls", "message": {"tool_calls": [
+        {"function": {"name": "home", "arguments": "{}"}}]}}]}
+
+    def _body(self, **kw: object) -> dict:
+        from unittest import mock
+
+        from phoneref import chat
+
+        seen: list[dict] = []
+
+        def fake_post(url: str, body: dict, headers: dict, **_k: object) -> dict:
+            seen.append(body)
+            return self.RESP
+
+        with mock.patch.object(chat, "post_json", fake_post):
+            caller = ia.make_model_caller("http://h/v1", "phoneref-4b", **kw)  # type: ignore[arg-type]
+            caller([{"role": "user", "content": "hi"}])
+        return seen[0]
+
+    def test_default_sends_neither(self) -> None:
+        body = self._body()
+        self.assertNotIn("chat_template_kwargs", body)
+        self.assertEqual(body["model"], "phoneref-4b")
+
+    def test_reasoning_effort_none(self) -> None:
+        body = self._body(reasoning_effort="none")
+        self.assertEqual(body["chat_template_kwargs"], {"reasoning_effort": "none"})
+
+    def test_extra_body_enable_thinking_false(self) -> None:
+        body = self._body(extra_body={"chat_template_kwargs": {"enable_thinking": False}})
+        self.assertEqual(body["chat_template_kwargs"], {"enable_thinking": False})
+
+    def test_both_merge_key_by_key_and_effort_wins(self) -> None:
+        body = self._body(reasoning_effort="none", extra_body={
+            "chat_template_kwargs": {"enable_thinking": False, "reasoning_effort": "high"}, "top_p": 0.5})
+        self.assertEqual(body["chat_template_kwargs"], {"enable_thinking": False, "reasoning_effort": "none"})
+        self.assertEqual(body["top_p"], 0.5)
+
+    def test_extra_body_top_level_reasoning_effort_passthrough(self) -> None:
+        self.assertEqual(self._body(extra_body={"reasoning_effort": "none"})["reasoning_effort"], "none")
+
+    def test_protected_keys_rejected_at_construction(self) -> None:
+        for key in ("model", "messages", "tools", "tool_choice", "temperature", "seed", "max_tokens"):
+            with self.assertRaises(ia.AdapterError):
+                ia.make_model_caller("http://h/v1", "m", extra_body={key: 1})
+
+    def test_cli_flags_parse_on_agent_cmd_and_compact(self) -> None:
+        p = ia.build_parser()
+        ns = p.parse_args(["agent-cmd", "--base-url", "http://h/v1", "--model", "m", "--state-dir", "/x",
+                           "--reasoning-effort", "none", "--extra-body", '{"a": 1}'])
+        self.assertEqual((ns.reasoning_effort, ns.extra_body), ("none", '{"a": 1}'))
+        ns = p.parse_args(["compact", "--iosworld-root", "/r", "--task", "t", "--base-url", "http://h/v1",
+                           "--model", "m", "--run-dir", "/o", "--extra-body", '{"b": 2}'])
+        self.assertEqual((ns.reasoning_effort, ns.extra_body), ("", '{"b": 2}'))
+
+    def test_cli_rejects_invalid_extra_body(self) -> None:
+        import contextlib
+
+        base = ["compact", "--iosworld-root", "/r", "--tasks-file", str(FIX / "tasks_sample.json"), "--task",
+                "clock-001", "--base-url", "http://h/v1", "--model", "m", "--udid", "U", "--print-only"]
+        for bad in ("{not json", "[1, 2]", '"str"', '{"model": "x"}', '{"messages": []}'):
+            with tempfile.TemporaryDirectory() as tmp:
+                err = io.StringIO()
+                with contextlib.redirect_stderr(err), contextlib.redirect_stdout(io.StringIO()):
+                    rc = ia.main([*base, "--run-dir", str(Path(tmp) / "run"), "--extra-body", bad])
+                self.assertEqual(rc, 2, bad)
+                self.assertIn("error:", err.getvalue())
+
+    def test_cli_valid_extra_body_print_only(self) -> None:
+        import contextlib
+
+        with tempfile.TemporaryDirectory() as tmp, contextlib.redirect_stdout(io.StringIO()):
+            rc = ia.main(["compact", "--iosworld-root", tmp, "--tasks-file", str(FIX / "tasks_sample.json"),
+                          "--task", "clock-001", "--base-url", "http://h/v1", "--model", "m", "--udid", "U",
+                          "--run-dir", str(Path(tmp) / "run"), "--print-only", "--reasoning-effort", "none",
+                          "--extra-body", '{"chat_template_kwargs":{"enable_thinking":false}}'])
+        self.assertEqual(rc, 0)
+
+
 if __name__ == "__main__":
     unittest.main()
