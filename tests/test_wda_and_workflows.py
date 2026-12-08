@@ -14,7 +14,7 @@ import warm_wda  # noqa: E402
 
 def ns(**kw) -> argparse.Namespace:
     base = dict(udid="U", device_name="iPhone 17 Pro", platform_version="26.5", launch_timeout_ms=180000,
-                derived_data="")
+                derived_data="", wda_url="")
     base.update(kw)
     return argparse.Namespace(**base)
 
@@ -34,6 +34,12 @@ class TestWarmWda(unittest.TestCase):
         self.assertEqual("/x/wda-dd", caps["appium:derivedDataPath"])
         self.assertEqual(180000, caps["appium:wdaLaunchTimeout"])
         self.assertEqual("26.5", caps["appium:platformVersion"])
+
+    def test_caps_attach_to_running_wda(self) -> None:
+        caps = warm_wda.build_caps(ns(wda_url="http://127.0.0.1:8100", derived_data="/x"))
+        self.assertEqual("http://127.0.0.1:8100", caps["appium:webDriverAgentUrl"])
+        self.assertIs(caps["appium:isHeadless"], True)
+        self.assertNotIn("appium:usePrebuiltWDA", caps)  # Appium must not build/launch anything itself
 
     def test_caps_without_prebuilt(self) -> None:
         caps = warm_wda.build_caps(ns(platform_version=""))
@@ -72,11 +78,13 @@ class TestWorkflows(unittest.TestCase):
         self.assertIn("scripts/wda_cache_key.sh", b)
         self.assertIn("scripts/wda_cache_key.sh", e)
         self.assertIn("actions/cache/restore@v4", e)
-        self.assertRegex(e, r"--derived-data \"\$GITHUB_WORKSPACE/wda-dd\"")
+        self.assertIn("scripts/start_wda.sh", e)
+        self.assertIn("webDriverAgentUrl", e)
         self.assertRegex(e, r"simctl bootstatus \"\$SIMCTL_UDID\" -b")
         # bootstatus must come after the fast bootstrap (daemon restart) and before WDA is started
         self.assertLess(e.index("Fast bootstrap"), e.index("simctl bootstatus"))
-        self.assertLess(e.index("simctl bootstatus"), e.index("scripts/warm_wda.py"))
+        self.assertLess(e.index("simctl bootstatus"), e.index("scripts/start_wda.sh"))
+        self.assertLess(e.index("scripts/start_wda.sh"), e.index("scripts/warm_wda.py"))
         self.assertIn('--udid "$SIMCTL_UDID" --out "$OUT/shard"', e)
 
     def test_no_secret_looking_strings(self) -> None:

@@ -329,6 +329,17 @@ jobs:
           t0=$(date +%s)
           xcrun simctl bootstatus "$SIMCTL_UDID" -b 2>&1 | tail -n 5
           echo "bootstatus_seconds=$(( $(date +%s) - t0 ))" | tee -a "$OUT/timings.txt"
+          # Pin the status bar once (appium_agent.reset_device does this per task, but we skip that reboot).
+          xcrun simctl status_bar "$SIMCTL_UDID" override --time 9:41 --batteryState charged --batteryLevel 100 \
+            --wifiBars 3 --cellularBars 4 || true
+
+      - name: Start prebuilt WebDriverAgent on :8100 (xcodebuild test-without-building, no compile)
+        timeout-minutes: 8
+        run: |
+          t0=$(date +%s)
+          scripts/start_wda.sh iosworld "$GITHUB_WORKSPACE/wda-dd" "$SIMCTL_UDID" "$OUT/wda_xcodebuild.log" 240 2>&1 \
+            | tee "$OUT/start_wda.log"
+          echo "wda_start_seconds=$(( $(date +%s) - t0 ))" | tee -a "$OUT/timings.txt"
 
       - name: Start local mock model server
         if: ${{ inputs.base_url == 'mock' }}
@@ -340,12 +351,12 @@ jobs:
       - name: Start Appium (from the iOSWorld checkout, where xcuitest is installed)
         working-directory: iosworld
         run: |
-          # Make EVERY session (not just the warm-up) use the prebuilt WDA, so a WDA restart never recompiles it.
+          # Every session attaches to the already-running WDA (never builds/launches/kills it) and stays headless.
           dc=()
           if appium server --help 2>&1 | grep -q -- "--default-capabilities"; then
-            dc=(--default-capabilities "{\"appium:usePrebuiltWDA\":true,\"appium:derivedDataPath\":\"$GITHUB_WORKSPACE/wda-dd\"}")
+            dc=(--default-capabilities '{"appium:webDriverAgentUrl":"http://127.0.0.1:8100","appium:isHeadless":true}')
           else
-            echo "::warning::appium has no --default-capabilities; only the warm-up session uses the prebuilt WDA"
+            echo "::error::appium has no --default-capabilities; task sessions would not attach to the prebuilt WDA"; exit 1
           fi
           nohup appium --port 4723 --log "$OUT/appium.log" ${dc[@]+"${dc[@]}"} > "$OUT/appium_stdout.log" 2>&1 &
           for i in $(seq 1 60); do
@@ -358,13 +369,13 @@ jobs:
           appium driver list --installed 2>&1 | tee "$OUT/appium_extensions.json" | grep -qi xcuitest \
             || { echo "::error::Appium has no xcuitest driver installed"; exit 1; }
 
-      - name: Start prebuilt WebDriverAgent and leave it running on :8100 (no compile)
-        timeout-minutes: 10
+      - name: Verify an Appium session attaches to the running WDA
+        timeout-minutes: 5
         run: |
           set -o pipefail
           t0=$(date +%s)
           iosworld/.venv/bin/python scripts/warm_wda.py --udid "$SIMCTL_UDID" --device-name "$SIM_DEVICE_NAME" \
-            --platform-version "$SIM_OS" --derived-data "$GITHUB_WORKSPACE/wda-dd" --launch-timeout-ms 180000 \
+            --platform-version "$SIM_OS" --wda-url http://127.0.0.1:8100 --launch-timeout-ms 120000 \
             --attempts 2 --require-alive 2>&1 | tee "$OUT/warm_wda.log"
           echo "wda_warm_seconds=$(( $(date +%s) - t0 ))" | tee -a "$OUT/timings.txt"
 
