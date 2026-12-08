@@ -157,7 +157,7 @@ jobs:
   shard:
     needs: plan
     runs-on: macos-26
-    timeout-minutes: 90
+    timeout-minutes: 240
     strategy:
       fail-fast: false
       matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
