@@ -1,0 +1,97 @@
+name: build-wda
+
+# Builds Appium's bundled WebDriverAgentRunner ONCE and stores the DerivedData in the Actions cache. iosworld-eval then
+# restores it and runs WDA with `usePrebuiltWDA`, instead of compiling WDA from scratch (~17 min) on every shard.
+# Manual dispatch only (public repo, no PR triggers).
+on:
+  workflow_dispatch:
+    inputs:
+      key_suffix:
+        description: "Optional suffix for the cache key (cache keys are immutable; change it to rebuild an existing key)"
+        required: false
+        default: ""
+        type: string
+
+permissions:
+  contents: read
+
+env:
+  IOSWORLD_REPO: ljang0/iOSWorld
+  IOSWORLD_SHA: c59287b6ec9a9d0d7269613ad873f6aa9db0f42c
+
+jobs:
+  wda:
+    runs-on: macos-26
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Checkout iOSWorld (pinned)
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ env.IOSWORLD_REPO }}
+          ref: ${{ env.IOSWORLD_SHA }}
+          path: iosworld
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Install Appium 3 + xcuitest driver (iOSWorld's own setup)
+        working-directory: iosworld
+        run: ./scripts/setup_env.sh
+
+      - name: Compute cache key
+        id: key
+        env:
+          IN_SUFFIX: ${{ inputs.key_suffix }}
+        run: |
+          case "$IN_SUFFIX" in *[!A-Za-z0-9._-]*) echo "::error::key_suffix must match [A-Za-z0-9._-]*"; exit 1 ;; esac
+          key="$(scripts/wda_cache_key.sh iosworld "$IOSWORLD_SHA" "$IN_SUFFIX")"
+          echo "key=$key" >> "$GITHUB_OUTPUT"
+          echo "cache key: $key"
+
+      - name: Already cached?
+        id: exists
+        uses: actions/cache/restore@v4
+        with:
+          path: wda-dd
+          key: ${{ steps.key.outputs.key }}
+          lookup-only: true
+
+      - name: Build WebDriverAgentRunner (build-for-testing, once)
+        if: ${{ steps.exists.outputs.cache-hit != 'true' }}
+        run: |
+          set -o pipefail
+          t0=$(date +%s)
+          xcodebuild -version
+          scripts/build_wda.sh iosworld "$GITHUB_WORKSPACE/wda-dd" 2>&1 | tee wda_build.log | tail -n 40
+          echo "wda_build_seconds=$(( $(date +%s) - t0 ))" | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Save to the Actions cache
+        if: ${{ steps.exists.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@v4
+        with:
+          path: wda-dd
+          key: ${{ steps.key.outputs.key }}
+
+      - name: Summary
+        run: |
+          {
+            echo "### WDA cache"
+            echo "- key: \`${{ steps.key.outputs.key }}\`"
+            echo "- already cached: ${{ steps.exists.outputs.cache-hit == 'true' }}"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload build log
+        if: ${{ always() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: wda-build-log
+          path: wda_build.log
+          retention-days: 7
+          if-no-files-found: ignore
