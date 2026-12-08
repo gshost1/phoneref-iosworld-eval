@@ -62,9 +62,20 @@ def main() -> int:
     p.add_argument("--task-ids", default="")
     p.add_argument("--api-key-env", default="")
     p.add_argument("--evaluate", action="store_true")
+    p.add_argument("--reasoning-effort", default="", help="compact mode: chat_template_kwargs.reasoning_effort")
+    p.add_argument("--extra-body", default="", help="compact mode: JSON object merged into each request")
     ns = p.parse_args()
 
     check_model_name(ns.model_name)
+    if ns.extra_body.strip():
+        try:
+            if not isinstance(json.loads(ns.extra_body), dict):
+                raise ValueError("must be a JSON object")
+        except ValueError as exc:
+            raise SystemExit(f"error: --extra-body: {exc}")
+    if ns.mode == "native" and (ns.reasoning_effort or ns.extra_body.strip()):
+        raise SystemExit("error: --reasoning-effort/--extra-body only apply to compact mode "
+                         "(native mode uses iOSWorld's own model client)")
     root = Path(ns.iosworld_root).resolve()
     out = Path(ns.out).resolve()
     out.mkdir(parents=True, exist_ok=True)
@@ -85,6 +96,10 @@ def main() -> int:
             cmd += ["--run-dir", str(run_dir), "--task-timeout", str(ns.task_timeout)]
             if ns.evaluate:
                 cmd.append("--evaluate")
+            if ns.reasoning_effort:
+                cmd += ["--reasoning-effort", ns.reasoning_effort]
+            if ns.extra_body.strip():
+                cmd += ["--extra-body", ns.extra_body]
         else:
             cmd += ["--run-dir", str(run_dir), "--run"]
         if ns.api_key_env:

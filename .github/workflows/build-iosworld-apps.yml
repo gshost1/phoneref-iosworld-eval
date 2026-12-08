@@ -1,0 +1,176 @@
+name: build-iosworld-apps
+
+# Builds all 26 iOSWorld SwiftUI apps once, in parallel, and stores them in the Actions cache so eval runs install
+# prebuilt bundles in minutes instead of rebuilding for ~54 min. Manual dispatch only (public repo, no PR triggers).
+on:
+  workflow_dispatch:
+    inputs:
+      shards:
+        description: "Parallel macos-26 build shards (1-5)"
+        required: false
+        default: "5"
+        type: choice
+        options: ["1", "2", "3", "4", "5"]
+      key_suffix:
+        description: "Optional suffix for the cache key (cache keys are immutable; change it to rebuild an existing key)"
+        required: false
+        default: ""
+        type: string
+
+permissions:
+  contents: read
+
+env:
+  IOSWORLD_REPO: ljang0/iOSWorld
+  IOSWORLD_SHA: c59287b6ec9a9d0d7269613ad873f6aa9db0f42c
+
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      matrix: ${{ steps.plan.outputs.matrix }}
+      cache_key: ${{ steps.plan.outputs.cache_key }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Checkout iOSWorld app list (pinned)
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ env.IOSWORLD_REPO }}
+          ref: ${{ env.IOSWORLD_SHA }}
+          path: iosworld
+          sparse-checkout: iphone/bootstrap/repos.txt
+          sparse-checkout-cone-mode: false
+      - name: Plan load-balanced build shards
+        id: plan
+        env:
+          IN_SHARDS: ${{ inputs.shards }}
+          IN_SUFFIX: ${{ inputs.key_suffix }}
+        run: |
+          case "$IN_SUFFIX" in *[!A-Za-z0-9._-]*) echo "::error::key_suffix must match [A-Za-z0-9._-]*"; exit 1 ;; esac
+          matrix=$(python3 scripts/plan_build_shards.py --repos iosworld/iphone/bootstrap/repos.txt --shards "$IN_SHARDS")
+          key="iosworld-apps-v1-${IOSWORLD_SHA:0:12}-xcode26${IN_SUFFIX:+-$IN_SUFFIX}"
+          echo "matrix=$matrix" >> "$GITHUB_OUTPUT"
+          echo "cache_key=$key" >> "$GITHUB_OUTPUT"
+          echo "$matrix" | python3 -m json.tool
+          echo "cache key: $key"
+
+  build:
+    needs: plan
+    runs-on: macos-26
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Checkout iOSWorld (pinned)
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ env.IOSWORLD_REPO }}
+          ref: ${{ env.IOSWORLD_SHA }}
+          path: iosworld
+      - name: Build this shard's apps (no simulator boot; failed apps retried once)
+        env:
+          APPS: ${{ matrix.apps }}
+          SHARD: ${{ matrix.shard }}
+        run: |
+          xcodebuild -version
+          scripts/build_shard.sh iosworld "$APPS" "$RUNNER_TEMP/out" "$SHARD"
+      - name: Upload built apps (tar inside the artifact keeps exec bits and symlinks)
+        uses: actions/upload-artifact@v4
+        with:
+          name: apps-shard-${{ matrix.shard }}
+          path: ${{ runner.temp }}/out/apps-shard${{ matrix.shard }}.tar.gz
+          compression-level: 0
+          retention-days: 3
+      - name: Upload build logs
+        if: ${{ always() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-logs-shard-${{ matrix.shard }}
+          path: |
+            ${{ runner.temp }}/out/build.log
+            ${{ runner.temp }}/out/timings.txt
+            ${{ runner.temp }}/out/build_summary.txt
+            ${{ runner.temp }}/out/sizes.txt
+          retention-days: 7
+          if-no-files-found: warn
+
+  tools:
+    # applesimutils sets notification permissions; stock bootstrap brew-builds it every run (~5 min). Do it once here.
+    needs: plan
+    runs-on: macos-26
+    timeout-minutes: 30
+    continue-on-error: true
+    steps:
+      - name: Build applesimutils with Homebrew and tar it
+        run: |
+          brew tap wix/brew
+          brew install applesimutils
+          prefix="$(brew --prefix)"
+          applesimutils --version
+          mkdir -p "$RUNNER_TEMP/tools"
+          echo "$prefix" > "$RUNNER_TEMP/tools/prefix.txt"
+          COPYFILE_DISABLE=1 tar -C "$prefix" -czf "$RUNNER_TEMP/tools/applesimutils.tar.gz" Cellar/applesimutils bin/applesimutils
+          ls -l "$RUNNER_TEMP/tools"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: applesimutils-tool
+          path: ${{ runner.temp }}/tools/
+          compression-level: 0
+          retention-days: 3
+
+  pack:
+    needs: [plan, build, tools]
+    if: ${{ always() && needs.build.result == 'success' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: Checkout iOSWorld app list (pinned)
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ env.IOSWORLD_REPO }}
+          ref: ${{ env.IOSWORLD_SHA }}
+          path: iosworld
+          sparse-checkout: iphone/bootstrap/repos.txt
+          sparse-checkout-cone-mode: false
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: apps-shard-*
+          path: shards
+      - uses: actions/download-artifact@v4
+        if: ${{ needs.tools.result == 'success' }}
+        with:
+          name: applesimutils-tool
+          path: tools
+      - name: Merge shards, verify 26/26, write one tarball
+        id: pack
+        run: |
+          mkdir -p pack prebuilt
+          for t in shards/*/apps-shard*.tar.gz; do tar -xzf "$t" -C pack; done
+          python3 scripts/prebuilt_apps.py merge --pack pack --repos iosworld/iphone/bootstrap/repos.txt --expect 26
+          tar -C pack -czf prebuilt/iosworld-apps.tar.gz .
+          [ -f tools/applesimutils.tar.gz ] && cp tools/applesimutils.tar.gz prebuilt/ || echo "no prebuilt applesimutils (eval falls back to brew)"
+          echo "apps in manifest: $(jq length pack/manifest.json)"
+          ls -l prebuilt
+          {
+            echo "## prebuilt iOSWorld apps"
+            echo "- cache key: \`${{ needs.plan.outputs.cache_key }}\`"
+            echo "- apps: $(jq length pack/manifest.json)/26"
+            echo "- tarball: $(du -h prebuilt/iosworld-apps.tar.gz | cut -f1)"
+            echo "- applesimutils tool: $([ -f prebuilt/applesimutils.tar.gz ] && echo prebuilt || echo missing)"
+          } >> "$GITHUB_STEP_SUMMARY"
+      - name: Save to the Actions cache
+        uses: actions/cache/save@v4
+        with:
+          path: prebuilt
+          key: ${{ needs.plan.outputs.cache_key }}
+      - name: Also keep as a workflow artifact (backup / inspection)
+        uses: actions/upload-artifact@v4
+        with:
+          name: iosworld-built-apps
+          path: prebuilt/
+          compression-level: 0
+          retention-days: 14

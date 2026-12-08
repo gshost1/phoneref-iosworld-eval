@@ -3,7 +3,7 @@ __pycache__/
 .venv/
 .env
 .env.*
-out/
-results/
-iosworld/
+/out/
+/results/
+/iosworld/
 *.tar.gz

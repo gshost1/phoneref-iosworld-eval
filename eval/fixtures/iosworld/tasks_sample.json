@@ -1,0 +1,5 @@
+[
+  {"name": "clock-001", "goal": "Set a 6:45 AM alarm labeled 'Gym' in the Clock app and confirm it's set.", "apps": ["clock"], "category": "single_app", "difficulty": "easy", "rubric": [{"criterion": "Open Clock and navigate to the Alarm tab"}, {"criterion": "Set the alarm time to 6:45 AM"}]},
+  {"name": "mail-002", "goal": "Forward the latest email to Sam and tell me the subject.", "apps": ["mail", "quickchat"], "category": "multi_app", "difficulty": "medium", "rubric": [{"criterion": "Open Mail"}]},
+  {"name": "mem-021", "goal": "Remember the gate code and report it.", "apps": ["notes"], "category": "memory", "difficulty": "hard", "memory_type": "recall", "rubric": [{"criterion": "Report the code"}]}
+]

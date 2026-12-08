@@ -1,0 +1,4 @@
+{
+  "clock": {"bundle_id": "com.iosworld.benchmark.clock", "app_path": "/dev/null/Clock.app", "git_commit": "synthetic"},
+  "mail": {"bundle_id": "com.iosworld.benchmark.mail", "app_path": "/dev/null/Mail.app", "git_commit": "synthetic"}
+}
