@@ -225,7 +225,11 @@ jobs:
           curl -fsS http://127.0.0.1:18080/v1/models
 
       - name: Start Appium
+        # Must run from the iOSWorld checkout: setup_env.sh installs the xcuitest driver relative to it.
+        working-directory: iosworld
         run: |
+          appium driver list --installed 2>&1 | tee "$OUT/appium_drivers.txt"
+          grep -q xcuitest "$OUT/appium_drivers.txt" || { echo "::error::xcuitest driver not visible to appium"; exit 1; }
           nohup appium --port 4723 --log "$OUT/appium.log" > "$OUT/appium_stdout.log" 2>&1 &
           for i in $(seq 1 60); do
             curl -fsS http://127.0.0.1:4723/status >/dev/null 2>&1 && { echo "appium ready after ${i}s"; break; }
