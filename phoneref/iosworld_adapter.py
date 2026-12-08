@@ -614,6 +614,7 @@ def make_model_caller(base_url: str, model: str, *, api_key_env: str | None = No
         key = os.environ.get(api_key_env, "") if api_key_env else ""
         if key:
             headers["Authorization"] = f"Bearer {key}"
+            headers["X-Api-Key"] = key
         return chat.parse_tool_call_response(chat.post_json(url, body, headers, timeout=timeout))
 
     return call

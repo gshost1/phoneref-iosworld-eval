@@ -525,5 +525,6 @@ class OpenAICompatPolicy:
         api_key = os.environ.get(self.api_key_env, "") if self.api_key_env else ""
         if api_key:
             headers["Authorization"] = f"Bearer {api_key}"
+            headers["X-Api-Key"] = api_key
         payload = post_json(url, body, headers, timeout=self.timeout)
         return parse_tool_call_response(payload)

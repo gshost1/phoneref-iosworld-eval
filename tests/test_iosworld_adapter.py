@@ -647,6 +647,24 @@ class TestReasoningFlags(unittest.TestCase):
             with self.assertRaises(ia.AdapterError):
                 ia.make_model_caller("http://h/v1", "m", extra_body={key: 1})
 
+    def test_api_key_sends_both_authorization_and_x_api_key(self) -> None:
+        import os
+        from unittest import mock
+        from phoneref import chat
+
+        seen_headers: list[dict] = []
+
+        def fake_post(url: str, body: dict, headers: dict, **_k: object) -> dict:
+            seen_headers.append(dict(headers))
+            return self.RESP
+
+        with mock.patch.dict(os.environ, {"TEST_IOSW_KEY": "tok-abc"}, clear=False), \
+             mock.patch.object(chat, "post_json", fake_post):
+            caller = ia.make_model_caller("http://h/v1", "phoneref-4b", api_key_env="TEST_IOSW_KEY")
+            caller([{"role": "user", "content": "hi"}])
+        self.assertEqual(seen_headers[0]["Authorization"], "Bearer tok-abc")
+        self.assertEqual(seen_headers[0]["X-Api-Key"], "tok-abc")
+
     def test_cli_flags_parse_on_agent_cmd_and_compact(self) -> None:
         p = ia.build_parser()
         ns = p.parse_args(["agent-cmd", "--base-url", "http://h/v1", "--model", "m", "--state-dir", "/x",
