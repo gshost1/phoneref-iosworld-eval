@@ -45,6 +45,12 @@ open(dst, "w", encoding="utf-8").write("\n".join(keep) + "\n")
 print(f"shard repos: {sorted(found)}")
 PY
 
+# quickchat: its seedAppData() holds one ~2,150-line `chats = [...]` literal that swift-frontend cannot type-check in
+# 7 GB (SIGKILL). Rewrite it as 36 `chats.append(...)` statements (same data) right before building.
+case ",$APPS," in
+  *,quickchat,*) python3 "$HERE/patch_quickchat_seed.py" "$ROOT" ;;
+esac
+
 T0=$(date +%s)
 export HEADLESS_DEDICATED_SIMULATOR=true
 # Memory sampler: swift-frontend gets SIGKILLed on the 7 GB runner for huge SwiftUI files; keep evidence.
