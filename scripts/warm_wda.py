@@ -47,7 +47,10 @@ def build_caps(ns: argparse.Namespace) -> dict:
     }
     if ns.platform_version:
         caps["appium:platformVersion"] = ns.platform_version
-    if ns.derived_data:
+    if ns.wda_url:  # WDA is already running (start_wda.sh): Appium only attaches, it never builds/launches/kills it
+        caps["appium:webDriverAgentUrl"] = ns.wda_url
+        caps["appium:isHeadless"] = True  # else Appium reboots the simulator "with its window visible" (~110 s)
+    elif ns.derived_data:
         caps["appium:derivedDataPath"] = ns.derived_data
         caps["appium:usePrebuiltWDA"] = True
     return caps
@@ -62,10 +65,11 @@ def main() -> int:
     ap.add_argument("--launch-timeout-ms", type=int, default=900_000, help="use ~180000 with --derived-data")
     ap.add_argument("--attempts", type=int, default=2)
     ap.add_argument("--derived-data", default="", help="prebuilt WDA DerivedData dir (build-wda workflow cache)")
+    ap.add_argument("--wda-url", default="", help="attach to an already-running WDA (e.g. http://127.0.0.1:8100)")
     ap.add_argument("--require-alive", action="store_true", help="fail if WDA is not left running on :8100")
     ns = ap.parse_args()
 
-    if ns.derived_data:
+    if ns.derived_data and not ns.wda_url:
         app = prebuilt_runner_app(ns.derived_data)
         if not app:  # fail in seconds instead of silently compiling WDA for 17 minutes
             print(f"warm_wda: no prebuilt WebDriverAgentRunner-Runner.app under {ns.derived_data}/Build/Products "

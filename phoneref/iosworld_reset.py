@@ -139,7 +139,7 @@ class SimOps(Protocol):
     def data_container(self, app: str) -> str | None: ...
     def group_dirs(self) -> list[str]: ...
     def running_bundle_ids(self) -> set[str]: ...
-    def terminate(self, app: str) -> None: ...
+    def terminate_many(self, apps: Sequence[str]) -> None: ...
     def wipe_group(self) -> None: ...
     def wipe_app(self, app: str) -> None: ...  # must raise if the data cannot be fully removed
     def reseed(self, apps: Sequence[str]) -> None: ...  # must raise if an app produced no seed data
@@ -151,14 +151,17 @@ class ResetState:
 
     digests: dict[str, str] = field(default_factory=dict)
     group_digest: str = ""
+    containers: dict[str, str] = field(default_factory=dict)  # app -> data-container path (simctl is ~2 s per call)
 
     def to_json(self) -> str:
-        return json.dumps({"digests": self.digests, "group_digest": self.group_digest}, indent=2, sort_keys=True)
+        return json.dumps({"digests": self.digests, "group_digest": self.group_digest,
+                           "containers": self.containers}, indent=2, sort_keys=True)
 
     @classmethod
     def from_json(cls, text: str) -> "ResetState":
         d = json.loads(text)
-        return cls(digests=dict(d.get("digests", {})), group_digest=str(d.get("group_digest", "")))
+        return cls(digests=dict(d.get("digests", {})), group_digest=str(d.get("group_digest", "")),
+                   containers=dict(d.get("containers", {})))
 
 
 def _group_in(apps: Iterable[str], manifest_apps: Iterable[str]) -> list[str]:
@@ -186,14 +189,20 @@ def snapshot(ops: SimOps, apps: Sequence[str], state: ResetState | None = None) 
     return state
 
 
-def _reset(ops: SimOps, apps: Sequence[str], wipe_group: bool) -> None:
-    for a in apps:
-        ops.terminate(a)
+def _reset(ops: SimOps, apps: Sequence[str], wipe_group: bool,
+           log: Callable[[str], None] = lambda m: print(m, flush=True)) -> None:
+    t = time.time()
+    ops.terminate_many(apps)
+    log(f"[reset] terminated {len(apps)} app(s) in {time.time() - t:.1f}s")
+    t = time.time()
     if wipe_group:
         ops.wipe_group()
     for a in apps:
         ops.wipe_app(a)
+    log(f"[reset] wiped {len(apps)} app(s){' + group container' if wipe_group else ''} in {time.time() - t:.1f}s")
+    t = time.time()
     ops.reseed(apps)
+    log(f"[reset] reseeded {len(apps)} app(s) in {time.time() - t:.1f}s")
 
 
 def seed_all(ops: SimOps, manifest_apps: Sequence[str]) -> ResetState:
@@ -211,8 +220,8 @@ def reset_after_task(ops: SimOps, state: ResetState, manifest_apps: Sequence[str
     apps = list(manifest_apps)
     bid_to_app = {b: a for a in apps if (b := ops.bundle_id(a))}
     running = {bid_to_app[b] for b in ops.running_bundle_ids() if b in bid_to_app}
-    for a in sorted(running):
-        ops.terminate(a)
+    if running:
+        ops.terminate_many(sorted(running))
     if settle > 0:
         sleep(settle)  # let terminated apps flush SwiftData / UserDefaults before we digest
     dirty = sorted(a for a in apps if digest_dirs(ops.data_container(a)) != state.digests.get(a))
@@ -233,7 +242,8 @@ def reset_after_task(ops: SimOps, state: ResetState, manifest_apps: Sequence[str
 
 class IOSWorldOps:
     def __init__(self, iosworld_root: str, udid: str, manifest: Mapping[str, Mapping[str, str]], *,
-                 batch_size: int = 5, parallel: bool = True) -> None:
+                 batch_size: int = 5, parallel: bool = True, workers: int = 3,
+                 containers: Mapping[str, str] | None = None) -> None:
         import importlib
         import subprocess
         import sys
@@ -246,7 +256,24 @@ class IOSWorldOps:
         self.udid = udid
         self.manifest = dict(manifest)
         self.batch_size = max(1, batch_size)
-        self._containers: dict[str, str] = {}
+        self.workers = max(1, workers)
+        self.containers: dict[str, str] = dict(containers or {})
+        # iOSWorld's wipe/verify helpers look the container up with a ~2 s `simctl get_app_container` each time;
+        # serve them from our cache instead (container paths are stable while the app stays installed).
+        by_bid = {self.bundle_id(a): a for a in self.manifest if self.bundle_id(a)}
+        real = self._agent._get_app_data_container
+
+        def cached(udid_: str, bundle_id: str):
+            app = by_bid.get(bundle_id)
+            path = self.containers.get(app) if app else None
+            if path and os.path.isdir(path):
+                return path
+            path = real(udid_, bundle_id)
+            if app and path:
+                self.containers[app] = path
+            return path
+
+        self._agent._get_app_data_container = cached
         if parallel:
             os.environ.setdefault("PARALLEL_RESEED_APPS", "1")  # read by appium_agent.reseed_apps
 
@@ -257,13 +284,14 @@ class IOSWorldOps:
         bid = self.bundle_id(app)
         if not bid:
             return None
-        cached = self._containers.get(app)  # container paths are stable; saves one simctl call per app per lookup
-        if cached and os.path.isdir(cached):
-            return cached
-        path = self._agent._get_app_data_container(self.udid, bid)
-        if path:
-            self._containers[app] = path
-        return path
+        return self._agent._get_app_data_container(self.udid, bid)  # cached wrapper installed in __init__
+
+    def prefetch_containers(self, apps: Sequence[str]) -> None:
+        """Resolve every app's container concurrently (one slow simctl call each)."""
+        from concurrent.futures import ThreadPoolExecutor
+
+        with ThreadPoolExecutor(self.workers * 3) as pool:
+            list(pool.map(self.data_container, [a for a in apps if a not in self.containers]))
 
     def group_dirs(self) -> list[str]:
         return find_group_dirs(self._agent._get_sim_data_dir(self.udid))
@@ -275,11 +303,17 @@ class IOSWorldOps:
             return {b for a in self.manifest if (b := self.bundle_id(a))}
         return parse_running_bundle_ids(p.stdout)
 
-    def terminate(self, app: str) -> None:
+    def _terminate(self, app: str) -> None:
         bid = self.bundle_id(app)
         if bid:
             self._sp.run(["xcrun", "simctl", "terminate", self.udid, bid], capture_output=True, check=False,
                          timeout=60)
+
+    def terminate_many(self, apps: Sequence[str]) -> None:
+        from concurrent.futures import ThreadPoolExecutor
+
+        with ThreadPoolExecutor(self.workers * 3) as pool:
+            list(pool.map(self._terminate, list(apps)))
 
     def wipe_group(self) -> None:
         self._agent._wipe_shared_group_containers(self.udid)
@@ -296,6 +330,11 @@ class IOSWorldOps:
         raise RuntimeError(f"could not wipe data for {app} ({bid}) after 3 attempts")
 
     def reseed(self, apps: Sequence[str]) -> None:
+        from concurrent.futures import ThreadPoolExecutor
+
         apps = list(apps)
-        for i in range(0, len(apps), self.batch_size):
-            self._agent.reseed_apps(self.udid, apps[i:i + self.batch_size], self.manifest)
+        batches = [apps[i:i + self.batch_size] for i in range(0, len(apps), self.batch_size)]
+        # Batches seed concurrently (each is iOSWorld's own reseed_apps: launch -> wait -> terminate -> verify).
+        with ThreadPoolExecutor(self.workers) as pool:
+            for _ in pool.map(lambda b: self._agent.reseed_apps(self.udid, b, self.manifest), batches):
+                pass

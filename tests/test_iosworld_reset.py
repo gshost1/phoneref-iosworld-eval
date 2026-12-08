@@ -39,9 +39,10 @@ class FakeOps:
     def group_dirs(self): return [str(self.group)]
     def running_bundle_ids(self): return {self.bundle_id(a) for a in self.running}
 
-    def terminate(self, app):
-        self.calls.append(("terminate", app))
-        self.running.discard(app)
+    def terminate_many(self, apps):
+        for app in apps:
+            self.calls.append(("terminate", app))
+            self.running.discard(app)
 
     def wipe_group(self):
         self.calls.append(("wipe_group",))
@@ -216,6 +217,7 @@ class TestResetAfterTask(unittest.TestCase):
         self.assertEqual(["quickchat"], rep["running"])
         self.assertEqual(["clock", "quickchat"], rep["reset"])
         self.assertEqual(("terminate", "quickchat"), self.ops.calls[0])  # terminated before digesting
+        self.assertNotIn("quickchat", self.ops.running)
 
     def test_group_app_dirty_wipes_group_and_reseeds_all_four(self) -> None:
         self.ops.user_edit("clouddocs")
@@ -258,6 +260,7 @@ class TestResetAfterTask(unittest.TestCase):
             self.run_after({"apps": ["clock"]})
 
     def test_state_json_roundtrip(self) -> None:
+        self.state.containers = {"clock": "/sim/clock"}
         again = R.ResetState.from_json(self.state.to_json())
         self.assertEqual(self.state, again)
 
@@ -305,6 +308,7 @@ class TestRunShardOrchestration(unittest.TestCase):
         for c in self.calls:
             if "reseed_apps.py" not in c[1]:
                 self.assertIn("--no-reinstall", c)
+                self.assertIn("--no-reset", c)  # no per-task sim reboot: it would kill WebDriverAgent
         after = [c for c in self.calls if c[2:3] == ["after-task"]]
         self.assertTrue(all("--task-json" in c for c in after))
         s = json.loads((self.out / "shard_summary.json").read_text())
@@ -315,7 +319,7 @@ class TestRunShardOrchestration(unittest.TestCase):
     def test_opt_out_leaves_ioswork_default_flow(self) -> None:
         self.assertEqual(0, self.run_main("--no-targeted-reseed"))
         self.assertEqual(["task"] * 3, self.kinds())
-        self.assertFalse(any("--no-reinstall" in c for c in self.calls))
+        self.assertFalse(any("--no-reinstall" in c or "--no-reset" in c for c in self.calls))
 
     def test_native_mode_is_untouched(self) -> None:
         self.assertEqual(0, self.run_main("--mode", "native"))
@@ -360,4 +364,6 @@ class TestAdapterFlag(unittest.TestCase):
         kw = dict(tasks_file="t.json", run_dir="r", udid="U", app_manifest="m.json")
         self.assertNotIn("--no-reinstall", A.compact_appium_args(**kw))
         self.assertIn("--no-reinstall", A.compact_appium_args(**kw, no_reinstall=True))
+        self.assertNotIn("--no-reset", A.compact_appium_args(**kw))
+        self.assertIn("--no-reset", A.compact_appium_args(**kw, no_reset=True))
         self.assertIn("--skip-erase", A.compact_appium_args(**kw, no_reinstall=True))

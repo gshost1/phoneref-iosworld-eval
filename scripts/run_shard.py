@@ -143,7 +143,7 @@ def main() -> int:
         if ns.mode == "compact":
             cmd += ["--run-dir", str(run_dir), "--task-timeout", str(ns.task_timeout)]
             if targeted:
-                cmd.append("--no-reinstall")
+                cmd += ["--no-reinstall", "--no-reset"]  # seeded once + targeted reset; sim stays up (WDA alive)
             if ns.evaluate:
                 cmd.append("--evaluate")
             if ns.reasoning_effort:

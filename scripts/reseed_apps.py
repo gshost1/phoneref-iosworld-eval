@@ -34,10 +34,12 @@ def main(argv: list[str] | None = None) -> int:
     root = Path(ns.iosworld_root).resolve()
     manifest = json.loads(Path(ns.manifest or root / "iphone" / "bootstrap" / ".app_manifest.json").read_text("utf-8"))
     apps = sorted(manifest)
-    ops = R.IOSWorldOps(str(root), ns.udid, manifest, batch_size=ns.batch_size)
     t0 = time.time()
     state_path = Path(ns.state)
     try:
+        prior = R.ResetState.from_json(state_path.read_text("utf-8")) if state_path.is_file() else R.ResetState()
+        ops = R.IOSWorldOps(str(root), ns.udid, manifest, batch_size=ns.batch_size, containers=prior.containers)
+        ops.prefetch_containers(apps)
         if ns.cmd == "seed-all":
             state = R.seed_all(ops, apps)
             report = {"cmd": "seed-all", "apps": apps}
@@ -48,6 +50,7 @@ def main(argv: list[str] | None = None) -> int:
                 data = json.loads(Path(ns.task_json).read_text("utf-8"))
                 task = data[0] if isinstance(data, list) and data else (data if isinstance(data, dict) else {})
             report = {"cmd": "after-task", **R.reset_after_task(ops, state, apps, task)}
+        state.containers = dict(ops.containers)
         state_path.parent.mkdir(parents=True, exist_ok=True)
         state_path.write_text(state.to_json(), encoding="utf-8")
     except Exception as exc:  # noqa: BLE001
