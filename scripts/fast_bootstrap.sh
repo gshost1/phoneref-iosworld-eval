@@ -26,7 +26,9 @@ HEADLESS_DEDICATED_SIMULATOR=true
 
 ensure_brew_path || true
 if ! command -v applesimutils >/dev/null 2>&1; then
-  log "applesimutils not prebuilt: falling back to brew (slow, ~5 min)"
+  log "applesimutils not prebuilt: falling back to brew (slow)"
+  brew tap wix/brew 2>/dev/null || true
+  brew trust wix/brew 2>/dev/null || true   # newer Homebrew refuses untrusted taps
   ensure_applesimutils || log "WARNING: applesimutils unavailable; notification permissions may be incomplete"
 fi
 

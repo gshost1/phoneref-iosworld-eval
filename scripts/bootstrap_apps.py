@@ -56,7 +56,10 @@ def main() -> int:
     if failed_apps:
         manifest = boot / ".app_manifest.json"
         first = json.loads(manifest.read_text(encoding="utf-8")) if manifest.exists() else {}
-        repos = [ln for ln in (boot / "repos.txt").read_text(encoding="utf-8").splitlines()
+        src_list = boot / "repos.txt"
+        if "--repos" in extra and extra.index("--repos") + 1 < len(extra):
+            src_list = Path(extra[extra.index("--repos") + 1])  # keeps per-app build_args of the caller's list
+        repos = [ln for ln in src_list.read_text(encoding="utf-8").splitlines()
                  if ln.split("|", 1)[0].strip() in failed_apps]
         retry_list = boot / "repos.retry.txt"
         retry_list.write_text("\n".join(repos) + "\n", encoding="utf-8")
