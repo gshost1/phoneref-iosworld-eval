@@ -303,7 +303,8 @@ jobs:
           for i in $(seq 1 20); do curl -fsS http://127.0.0.1:18080/v1/models >/dev/null && break; sleep 0.5; done
           curl -fsS http://127.0.0.1:18080/v1/models
 
-      - name: Start Appium
+      - name: Start Appium (from the iOSWorld checkout, where xcuitest is installed)
+        working-directory: iosworld
         run: |
           nohup appium --port 4723 --log "$OUT/appium.log" > "$OUT/appium_stdout.log" 2>&1 &
           for i in $(seq 1 60); do
@@ -311,6 +312,9 @@ jobs:
             sleep 1
           done
           curl -fsS http://127.0.0.1:4723/status
+          # Fail fast (a missing driver otherwise burns ~8 min of connect retries per task).
+          curl -fsS http://127.0.0.1:4723/appium/extensions | tee "$OUT/appium_extensions.json" | grep -qi xcuitest \
+            || { echo "::error::Appium server has no xcuitest driver"; exit 1; }
 
       - name: Native mode needs iOSWorld's dotenv to point at our endpoint
         if: ${{ inputs.mode == 'native' }}
