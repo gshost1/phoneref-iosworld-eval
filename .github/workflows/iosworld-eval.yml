@@ -207,8 +207,9 @@ jobs:
         run: |
           t0=$(date +%s)
           set -o pipefail
+          grep -E '^(clock|notes|weather) ' iosworld/iphone/bootstrap/repos.txt > "$RUNNER_TEMP/repos3.txt"
           python3 scripts/bootstrap_apps.py --iosworld-root iosworld --log "$OUT/bootstrap.log" -- \
-            --device "$SIM_DEVICE_NAME" --os "$SIM_OS" --no-open-simulator --no-env-file > /dev/null || true
+            --repos "$RUNNER_TEMP/repos3.txt" --device "$SIM_DEVICE_NAME" --os "$SIM_OS" --no-open-simulator --no-env-file > /dev/null || true
           echo "bootstrap_seconds=$(( $(date +%s) - t0 ))" | tee -a "$OUT/timings.txt"
           grep -E "Success: [0-9]+ \| Failed: [0-9]+" "$OUT/bootstrap.log" | tail -1 | tee "$OUT/bootstrap_summary.txt"
           tail -3 "$OUT/bootstrap.log"
