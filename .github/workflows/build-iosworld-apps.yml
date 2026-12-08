@@ -107,6 +107,7 @@ jobs:
       - name: Build applesimutils with Homebrew and tar it
         run: |
           brew tap wix/brew
+          brew trust wix/brew   # newer Homebrew refuses to load formulae from untrusted taps
           brew install applesimutils
           prefix="$(brew --prefix)"
           applesimutils --version

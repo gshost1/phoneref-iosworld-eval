@@ -28,10 +28,16 @@ printf '#!/bin/bash\nexit 0\n' > "$SHIM/osascript"
 chmod +x "$SHIM"/*
 
 # Subset of repos.txt for this shard (original order kept).
-python3 - "$BOOT/repos.txt" "$BOOT/repos.shard.txt" "$APPS" <<'PY'
-import sys
+# APP_BUILD_ARGS (optional env, JSON object): extra xcodebuild settings per app, e.g. {"quickchat": "SWIFT_USE_INTEGRATED_DRIVER=NO"}.
+python3 - "$BOOT/repos.txt" "$BOOT/repos.shard.txt" "$APPS" "${APP_BUILD_ARGS:-}" <<'PY'
+import json, sys
 src, dst, apps = sys.argv[1], sys.argv[2], {a for a in sys.argv[3].split(",") if a}
-keep = [l for l in open(src, encoding="utf-8").read().splitlines() if l.split("|", 1)[0].strip() in apps]
+extra = json.loads(sys.argv[4]) if sys.argv[4].strip() else {}
+keep = []
+for l in open(src, encoding="utf-8").read().splitlines():
+    name = l.split("|", 1)[0].strip()
+    if name in apps:
+        keep.append(f"{l} | build_args={extra[name]}" if name in extra else l)
 found = {l.split("|", 1)[0].strip() for l in keep}
 if found != apps:
     raise SystemExit(f"error: apps not in repos.txt: {sorted(apps - found)}")

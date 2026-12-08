@@ -1,0 +1,56 @@
+name: diag-build-variants
+
+# Diagnostic: build ONE app with several xcodebuild setting variants in parallel to find one that works on the runner's
+# Xcode (quickchat fails deterministically with "unable to open dependencies file ... ViewController.d").
+# Manual dispatch only.
+on:
+  workflow_dispatch:
+    inputs:
+      app:
+        description: "App name from iOSWorld's repos.txt"
+        required: false
+        default: "quickchat"
+        type: string
+
+permissions:
+  contents: read
+
+env:
+  IOSWORLD_REPO: ljang0/iOSWorld
+  IOSWORLD_SHA: c59287b6ec9a9d0d7269613ad873f6aa9db0f42c
+
+jobs:
+  variant:
+    runs-on: macos-26
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { id: base, args: "" }
+          - { id: legacy-driver, args: "SWIFT_USE_INTEGRATED_DRIVER=NO" }
+          - { id: wholemodule, args: "SWIFT_COMPILATION_MODE=wholemodule" }
+          - { id: no-debug-dylib, args: "ENABLE_DEBUG_DYLIB=NO ENABLE_PREVIEWS=NO" }
+          - { id: no-explicit-modules, args: "SWIFT_ENABLE_EXPLICIT_MODULES=NO COMPILATION_CACHE_ENABLE_CACHING=NO" }
+          - { id: deploy-17, args: "IPHONEOS_DEPLOYMENT_TARGET=17.0" }
+          - { id: jobs-1, args: "-jobs 1" }
+          - { id: no-index, args: "COMPILER_INDEX_STORE_ENABLE=NO SWIFT_INDEX_STORE_ENABLE=NO" }
+    steps:
+      - uses: actions/checkout@v4
+      - name: Checkout iOSWorld (pinned)
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ env.IOSWORLD_REPO }}
+          ref: ${{ env.IOSWORLD_SHA }}
+          path: iosworld
+      - name: Build ${{ inputs.app }} with variant ${{ matrix.id }}
+        env:
+          APP: ${{ inputs.app }}
+          VARIANT_ARGS: ${{ matrix.args }}
+        run: |
+          case "$APP" in *[!A-Za-z0-9_-]*) echo "bad app name"; exit 1 ;; esac
+          export APP_BUILD_ARGS="$(python3 -c 'import json,os; print(json.dumps({os.environ["APP"]: os.environ["VARIANT_ARGS"]} if os.environ["VARIANT_ARGS"] else {}))')"
+          scripts/build_shard.sh iosworld "$APP" "$RUNNER_TEMP/out" "diag-${{ matrix.id }}"
+      - name: Show the xcodebuild error
+        if: ${{ failure() }}
+        run: grep -n "error:\|BUILD FAILED\|BUILD SUCCEEDED" "$RUNNER_TEMP/out/build.log" | cut -c1-300 | head -20
